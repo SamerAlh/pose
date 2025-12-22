@@ -1,0 +1,79 @@
+:root{
+  --bg:#0b1220;--panel:rgba(255,255,255,.06);--panel-strong:rgba(255,255,255,.1);
+  --text:#e6ecff;--muted:#a7b0c3;--brand:#6ee7f3;--brand-2:#a3e635;--danger:#ff6b6b;
+  --radius:16px;--shadow:0 10px 30px rgba(0,0,0,.35);--border:1px solid rgba(255,255,255,.12);
+  --blur:blur(10px);--focus:0 0 0 3px rgba(110,231,243,.35);--transition:220ms cubic-bezier(.2,.6,.2,1)
+}
+*{box-sizing:border-box} html,body{height:100%}
+body{
+  font-family:Inter,system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;margin:0;padding:0;color:var(--text);
+  background:radial-gradient(1200px 600px at 10% -10%,#15305a 0%,transparent 60%),
+             radial-gradient(1000px 800px at 90% -20%,#1a3f63 0%,transparent 60%),
+             linear-gradient(180deg,#0b1220 0%,#0a0f1a 100%)
+}
+header,footer{text-align:center;padding:12px 16px;background:transparent}
+header h1{margin:6px 0 0;font-size:clamp(18px,2.2vw,22px);font-weight:600;letter-spacing:.2px;color:#dbe7ff}
+#main{display:flex;flex-direction:column;align-items:center;max-width:1200px;margin:10px auto;padding:0 12px 28px}
+
+.controls{width:100%;display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px 10px;padding:10px;
+  background:var(--panel);backdrop-filter:var(--blur);border:var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.controls select,.controls button,.controls label,.controls input[type="email"]{
+  appearance:none;border:none;outline:none;cursor:pointer;font-size:14px;color:var(--text);
+  padding:10px 12px;border-radius:12px;background:var(--panel-strong);border:var(--border);
+  transition:transform var(--transition),background var(--transition),box-shadow var(--transition)
+}
+.controls input[type="email"]{cursor:text;min-width:240px}
+.controls select:hover,.controls button:hover,.controls label:hover{background:rgba(255,255,255,.14)}
+.controls select:focus,.controls button:focus,.controls label:focus,.controls input[type="email"]:focus{box-shadow:var(--focus)}
+.controls button:active{transform:translateY(1px) scale(.99)} .controls button:disabled{opacity:.5;cursor:not-allowed}
+.controls input[type=file]{display:none}
+
+#startCameraBtn{background:linear-gradient(135deg,var(--brand),#5dd9ef);color:#06222a;font-weight:600}
+#downloadBtn{background:linear-gradient(135deg,var(--brand-2),#8bd63a);color:#0e2400;font-weight:600}
+#saveCloudBtn{background:linear-gradient(135deg,#b7a6ff,#8aa8ff);color:#0f1330;font-weight:600}
+
+/* NEW: Active states for Record/Learn */
+#recordBtn.active-red { background: linear-gradient(135deg,#ff6b6b,#ff4444); color:white; animation: pulse 2s infinite; }
+#learnBtn.active-blue { background: linear-gradient(135deg,var(--brand),#4db8ff); color:#06222a; }
+.action-label { background: rgba(163, 230, 53, 0.15); color: var(--brand-2); font-weight: 500; }
+@keyframes pulse { 0%{box-shadow: 0 0 0 0 rgba(255, 107, 107, 0.4);} 70%{box-shadow: 0 0 0 6px rgba(255, 107, 107, 0);} 100%{box-shadow: 0 0 0 0 rgba(255, 107, 107, 0);} }
+
+.viewer{display:flex;align-items:flex-start;width:100%;gap:12px;margin-top:12px}
+#canvas,#hudCanvas,#graphCanvas{border:var(--border);border-radius:calc(var(--radius) + 4px);box-shadow:var(--shadow);
+  background:#05080f;position:relative;outline:1px solid rgba(110,231,243,.08)}
+#canvas{flex:1;max-width:720px;background:#000}
+#hud{flex:0 0 auto;min-width:420px}
+#graphCanvas{width:100%;max-width:880px;height:220px;display:block;margin:14px 0}
+#statusMsg{min-height:22px;margin-top:6px;color:var(--muted);font-size:13px;text-align:center}
+@media (max-width:900px){.viewer{flex-direction:column;align-items:center}#hud{min-width:unset;width:100%}}
+
+.auth{display:flex;align-items:center;gap:8px;margin-left:auto}
+.avatar{width:28px;height:28px;border-radius:50%;background:#2a3550;display:inline-flex;align-items:center;justify-content:center;font-size:12px}
+.pill{padding:6px 8px;border-radius:10px;background:rgba(255,255,255,.1);border:var(--border);font-size:12px;color:var(--muted)}
+
+#toasts{position:fixed;right:16px;bottom:16px;display:flex;flex-direction:column;gap:10px;z-index:9999}
+.toast{padding:10px 12px;border-radius:12px;color:#031019;font-weight:600;background:linear-gradient(135deg,var(--brand),#5dd9ef);
+  box-shadow:var(--shadow);border:var(--border);transform:translateY(8px);opacity:0;transition:transform var(--transition),opacity var(--transition)}
+.toast.show{transform:translateY(0);opacity:1} .toast.error{background:linear-gradient(135deg,#ff8f8f,#ff6b6b);color:#2a0000}
+
+.files{width:100%;max-width:880px;margin-top:8px;background:var(--panel);border:var(--border);border-radius:var(--radius);display:none}
+.files header{display:flex;align-items:center;justify-content:space-between;padding:10px 12px}
+.files table{width:100%;border-collapse:collapse;font-size:14px}
+.files th,.files td{padding:10px 12px;border-top:1px solid rgba(255,255,255,.08)}
+.files .actions button{font-size:12px;padding:6px 8px}
+
+/* NEW: Analysis Modal Styles */
+.analysis-modal { position:fixed; top:0; left:0; width:100%; height:100%; background:rgba(11, 18, 32, 0.98); z-index:2000; overflow-y:auto; padding:20px; backdrop-filter: blur(5px); }
+.analysis-content { max-width:1200px; margin:0 auto; }
+.analysis-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:20px; }
+.analysis-header h2 { margin:0; color:#fff; }
+#closeAnalysisBtn { background:#ff6b6b; color:white; font-weight:600; }
+.chart-container { background:rgba(255,255,255,0.04); padding:15px; border-radius:16px; border:var(--border); margin-bottom:20px; }
+.chart-wrapper { position:relative; height:450px; width:100%; }
+.hint { color:var(--muted); margin:0 0 10px 0; font-size:13px; }
+.stats-grid { display:grid; grid-template-columns: 1fr 1fr; gap:20px; }
+.stat-box { background:rgba(255,255,255,0.04); padding:15px; border-radius:16px; border:var(--border); }
+.stat-box h3 { margin-top:0; margin-bottom:10px; font-size:15px; color:var(--brand); }
+.stat-box:last-child h3 { color:var(--brand-2); }
+#analysisStats, #analysisRhythm { font-family:'Roboto Mono', monospace; font-size:13px; color:#e6ecff; white-space: pre-wrap; line-height:1.6; }
+@media (max-width:768px) { .stats-grid { grid-template-columns: 1fr; } }
