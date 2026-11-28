@@ -1,0 +1,505 @@
+import { store } from './store.js';
+import { toast } from './toast.js';
+import { initKeyboardShortcuts } from './utils.js';
+
+import {
+  initSupabase,
+  updateAuthUI,
+  signOut,
+  loadMyFiles,
+  handleFilesAction,
+} from './auth.js';
+
+import { listCameras, startCamera, startFile, stopMedia } from './camera.js';
+import { initPoseDetector, detectPoseLoop, clearSetupChecks, startCalibration, cancelCalibration, resetView } from './pose.js';
+import { loadCalibration } from './calibration.js';
+import { initGraphBG, renderGraph } from './graph.js';
+import { learnTemplateFromRows } from './template.js';
+import { initAnalysis, loadCsvFile, showAnalysis } from './analysis.js';
+import { analyzeVideoFrames } from './videoAnalysis.js';
+import { initRepCounterUI, resetReps, showRepCounter } from './repCounterUI.js';
+
+// ---------------------- bind DOM ----------------------
+function bindEls() {
+  const byId = (id) => document.getElementById(id);
+
+  Object.assign(store.els, {
+    // Media
+    video: byId('video'), refVideo: byId('refVideo'),
+    canvas: byId('canvas'), ctx: byId('canvas')?.getContext('2d'),
+    hudCanvas: byId('hudCanvas'), hctx: byId('hudCanvas')?.getContext('2d'),
+    graphCanvas: byId('graphCanvas'), gctx: byId('graphCanvas')?.getContext('2d'),
+
+    // Snapshots
+    snapMax: byId('snapMax'), snapMin: byId('snapMin'),
+    snapMaxCtx: byId('snapMax')?.getContext('2d'), snapMinCtx: byId('snapMin')?.getContext('2d'),
+
+    // Controls
+    startCameraBtn: byId('startCameraBtn'),
+    stopBtn: byId('stopBtn'),
+    videoFileInput: byId('videoFile'),
+    analyzeVideoInput: byId('analyzeVideoFile'),
+
+    // Toggles
+    recordBtn: byId('recordBtn'),
+    learnBtn: byId('learnBtn'),
+
+    toggleFilesBtn: byId('toggleFilesBtn'),
+    filesPanel: byId('filesPanel'), filesTable: byId('filesTable'),
+
+    signOutBtn: byId('signOutBtn'), userBadge: byId('userBadge'), avatar: byId('avatar'),
+    liveMatchBtn: byId('liveMatchBtn'),
+    modelSelect: byId('modelSelect'),
+    cameraSelect: byId('cameraSelect'), statusMsg: byId('statusMsg'), perfMsg: byId('perfMsg'),
+    setupMsg: byId('setupMsg'),
+    toggleAnglesBtn: byId('toggleAnglesBtn'),
+    planeModeSelect: byId('planeModeSelect'),
+    togglePlane3DBtn: byId('togglePlane3DBtn'),
+    calibrateBtn: byId('calibrateBtn'),
+
+    // Analysis
+    csvImportInput: byId('csvImport'),
+    analysisOverlay: byId('analysisOverlay'),
+    analysisChart: byId('analysisChart'),
+    analysisSource: byId('analysisSource'),
+    analysisStats: byId('analysisStats'),
+    analysisRhythm: byId('analysisRhythm'),
+    analysisReps: byId('analysisReps'),
+    closeAnalysisBtn: byId('closeAnalysisBtn'),
+    downloadCsvBtn: byId('downloadCsvBtn'),
+    downloadReportBtn: byId('downloadReportBtn'),
+
+    // Heart rate
+    hrPanel: byId('hrPanel'),
+    hrValue: byId('hrValue'),
+    hrQuality: byId('hrQuality'),
+    hrMeterFill: byId('hrMeterFill'),
+    toggleHRBtn: byId('toggleHRBtn'),
+  });
+
+  // Click canvas to pause/play uploaded video
+  if (store.els.canvas && store.els.video) {
+    store.els.canvas.addEventListener('click', async () => {
+      const v = store.els.video;
+      try { if (!store.isCamera) { if (v.paused) await v.play(); else v.pause(); } } catch { }
+    });
+  }
+
+  if (store.els.video) {
+    store.els.video.loop = true;
+    store.els.video.onended = async () => {
+      try { store.els.video.currentTime = 0; await store.els.video.play(); } catch { }
+    };
+  }
+
+  // Toggle angles overlay
+  const anglesBtn = store.els.toggleAnglesBtn;
+  if (anglesBtn) {
+    anglesBtn.addEventListener('click', () => {
+      store.showAngles = !store.showAngles;
+      anglesBtn.setAttribute('aria-pressed', store.showAngles ? 'true' : 'false');
+      anglesBtn.textContent = store.showAngles ? '👁️ Hide Angles' : '👁️ Show Angles';
+    });
+  }
+  // Plane mode selector
+  if (store.els.planeModeSelect) {
+    store.els.planeModeSelect.value = store.planeMode || 'side';
+    store.els.planeModeSelect.addEventListener('change', (e) => {
+      store.planeMode = e.target.value;
+      if (store.useModel3D) {
+        store.angEma = {};
+      }
+    });
+  }
+
+  // Toggle model 3D planar angles
+  if (store.els.togglePlane3DBtn) {
+    const btn = store.els.togglePlane3DBtn;
+    const updateLabel = () => {
+      btn.textContent = store.useModel3D ? 'Use Model 3D: On' : 'Use Model 3D: Off';
+      btn.setAttribute('aria-pressed', store.useModel3D ? 'true' : 'false');
+    };
+    updateLabel();
+    btn.addEventListener('click', () => {
+      store.useModel3D = !store.useModel3D;
+      store.angEma = {};
+      updateLabel();
+      toast(store.useModel3D ? 'Model 3D planar angles enabled' : 'Model 3D planar angles disabled');
+      if (store.useModel3D && !(store.currentModel || '').startsWith('blazepose')) {
+        toast('Tip: Model 3D works best with BlazePose', 'ok', 2600);
+      }
+    });
+  }
+
+  // Calibration: about 2 s standing still, facing the camera (pose.js); a second click cancels it
+  if (store.els.calibrateBtn) {
+    store.els.calibrateBtn.addEventListener('click', () => {
+      if (!store.isRunning) { toast('Start the camera (or a video) first', 'error'); return; }
+      if (store.calibrating) { cancelCalibration(); toast('Calibration cancelled'); return; }
+      startCalibration();
+      toast('Calibrating: stand facing the camera, arms relaxed, legs straight, and hold still for 2 s', 'info', 4000);
+    });
+  }
+
+  // Toggle heart rate
+  if (store.els.toggleHRBtn) {
+    const btn = store.els.toggleHRBtn;
+    const updateLabel = () => {
+      btn.textContent = store.rppg?.enabled ? '❤️ HR: On' : '❤️ HR: Off';
+      btn.setAttribute('aria-pressed', store.rppg?.enabled ? 'true' : 'false');
+      if (store.els.hrPanel) store.els.hrPanel.style.display = store.rppg?.enabled ? '' : 'none';
+    };
+    updateLabel();
+    btn.addEventListener('click', () => {
+      if (!store.rppg) return;
+      store.rppg.enabled = !store.rppg.enabled;
+      if (!store.rppg.enabled) {
+        store.rppg.buffer = [];
+        store.rppg.bpm = NaN;
+        store.rppg.quality = 0;
+      }
+      updateLabel();
+    });
+  }
+}
+
+// ---------------------- flows ----------------------
+async function startCameraFlow() {
+  try {
+    // 1. Force WebGL for GPU
+    await tf.ready();
+    try {
+      await tf.setBackend('webgl');
+      console.log('TF.js Backend:', tf.getBackend());
+    } catch (e) {
+      console.warn('WebGL unavailable, using cpu/wasm');
+    }
+
+    // Initialize detector with selected model
+    const selectedModel = store.els.modelSelect?.value || 'movenet-lightning';
+    await initPoseDetector(selectedModel);
+
+    store.isCamera = true;
+    await startCamera(store.els.cameraSelect?.value || null);
+    resetReps();
+    showRepCounter(true);
+
+    if (!store.isRunning) {
+      store.isRunning = true;
+      requestAnimationFrame(detectPoseLoop);
+    }
+
+    if (store.els.startCameraBtn) store.els.startCameraBtn.disabled = true;
+    if (store.els.videoFileInput) store.els.videoFileInput.disabled = true;
+    if (store.els.stopBtn) store.els.stopBtn.disabled = false;
+
+    if (store.els.statusMsg) store.els.statusMsg.textContent = "Camera running";
+    toast('Camera started');
+  } catch (err) {
+    toast('Camera error: ' + err.message, 'error');
+  }
+}
+
+function stopAll() {
+  store.videoAnalysis?.cancel();
+  store.isRunning = false;
+  if (store.rafId) cancelAnimationFrame(store.rafId);
+  store.rafId = null;
+  stopMedia();
+  clearSetupChecks();
+  cancelCalibration();
+  resetView();
+  showRepCounter(false);
+
+  if (store.match) store.match.enabled = false;
+
+  // Reset Toggles
+  store.isRecording = false;
+  if (store.els.recordBtn) {
+    store.els.recordBtn.textContent = '🔴 Start Rec';
+    store.els.recordBtn.className = '';
+  }
+
+  store.isLearning = false;
+  if (store.els.learnBtn) {
+    store.els.learnBtn.textContent = '📘 Start Learning';
+    store.els.learnBtn.className = '';
+  }
+
+  if (store.els.startCameraBtn) store.els.startCameraBtn.disabled = false;
+  if (store.els.videoFileInput) store.els.videoFileInput.disabled = false;
+  if (store.els.stopBtn) store.els.stopBtn.disabled = true;
+
+  if (store.els.statusMsg) store.els.statusMsg.textContent = 'Stopped.';
+  toast('Stopped');
+}
+window.stopAll = stopAll;
+
+// How a recording's angles were made, stored with it (CSV metadata line, report): the analysis needs the plane and
+// the calibration to measure the angles again from the keypoints.
+function recordingMeta(source) {
+  const v = store.els.video, cal = store.calibration;
+  return {
+    source, model: store.currentModel, angles: 'clinical', plane: store.planeMode, angles3D: store.useModel3D,
+    calibration: cal ? { wFront: cal.wFront, created: cal.created } : null,
+    frame: v?.videoWidth ? [v.videoWidth, v.videoHeight] : null,
+    recorded: new Date().toISOString(),
+  };
+}
+
+// ---------------------- events ----------------------
+function wireEvents() {
+  const E = store.els;
+
+  E.startCameraBtn?.addEventListener('click', startCameraFlow);
+  E.stopBtn?.addEventListener('click', stopAll);
+
+  // --- RECORDING TOGGLE ---
+  // also called by the detection loop when a played video loops back (the second pass would repeat the data)
+  store.stopRecording = (why) => {
+    if (!store.isRecording) return;
+    store.isRecording = false;
+    E.recordBtn.textContent = '🔴 Start Rec';
+    E.recordBtn.className = '';
+    if (why) toast(why);
+
+    if (store.recordedData.length > 5) {
+      // straight to the analysis (it offers the CSV download)
+      showAnalysis(store.recordedData, recordingMeta(store.isCamera ? 'Camera recording' : 'Recording of video playback'));
+    } else {
+      toast('Recording too short', 'error');
+    }
+  };
+  E.recordBtn?.addEventListener('click', () => {
+    if (store.isRecording) { store.stopRecording(); return; }
+    store.recordedData = [];
+    store.isRecording = true;
+    resetReps();   // the live count then covers exactly the recording
+    E.recordBtn.textContent = '⬛ Stop & Save';
+    E.recordBtn.className = 'active-red';
+    toast('Recording started...');
+  });
+
+  // --- LEARNING TOGGLE ---
+  E.learnBtn?.addEventListener('click', () => {
+    if (!store.isLearning) {
+      // Start
+      store.learningData = [];
+      store.isLearning = true;
+      E.learnBtn.textContent = '⬛ End Learning';
+      E.learnBtn.className = 'active-blue';
+      toast('Learning... perform the move.');
+    } else {
+      // Stop
+      store.isLearning = false;
+      E.learnBtn.textContent = '📘 Start Learning';
+      E.learnBtn.className = '';
+
+      if (store.learningData.length > 30) {
+        // Learn from the captured buffer
+        const res = learnTemplateFromRows({ rows: store.learningData, minReps: 3 });
+        if (!res.ok) { toast(`Learn failed: ${res.reason}`, 'error'); return; }
+        toast(`Template learned • ref=${res.refKey} • T≈${res.T_avg.toFixed(2)}s`);
+        store.match = { enabled: false, refKey: res.refKey, T: res.T_avg, phase: 0, lastT: null, state: 0 };
+      } else {
+        toast('Not enough data to learn', 'error');
+      }
+    }
+  });
+
+  // --- CSV IMPORT ---
+  E.csvImportInput?.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    await loadCsvFile(file);
+    e.target.value = ''; // Reset so same file can be loaded again
+  });
+
+  // Model selector
+  E.modelSelect?.addEventListener('change', async (e) => {
+    const modelType = e.target.value;
+    toast(`Switching to ${modelType}...`);
+    try {
+      await initPoseDetector(modelType);
+      // If already running, restart detection
+      if (store.isRunning && store.isCamera) {
+        // Just reinitialize detector, camera is already running
+        toast('Model switched successfully');
+      }
+    } catch (err) {
+      toast(`Model switch failed: ${err.message}`, 'error');
+    }
+  });
+
+  // File input (uploaded video)
+  E.videoFileInput?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0]; if (!file) return;
+    try {
+      await tf.ready(); try { await tf.setBackend('webgl'); } catch { }
+      const selectedModel = E.modelSelect?.value || 'movenet-lightning';
+      if (!store.detector) await initPoseDetector(selectedModel);
+
+      store.isCamera = false;
+      await startFile(file);
+      resetReps();
+      showRepCounter(true);
+
+      if (E.refVideo) {
+        const url = URL.createObjectURL(file);
+        E.refVideo.src = url;
+        E.refVideo.style.display = '';
+        try { await E.refVideo.play(); } catch { }
+      }
+
+      if (!store.isRunning) {
+        store.isRunning = true;
+        requestAnimationFrame(detectPoseLoop);
+      }
+      E.startCameraBtn.disabled = true;
+      E.videoFileInput.disabled = true;
+      E.stopBtn.disabled = false;
+
+      toast('Video loaded');
+    } catch (err) {
+      toast('Video error: ' + err.message, 'error');
+    }
+  });
+
+  // Frame-accurate analysis of a video file: every frame, each with its exact time (slower than real time)
+  E.analyzeVideoInput?.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    event.target.value = ''; // so the same file can be analyzed again
+    if (!file) return;
+    if (store.isRunning) stopAll();
+    // nothing else may take over the video element or the detector while frames are being analyzed
+    const busy = (on) => {
+      for (const el of [E.startCameraBtn, E.videoFileInput, E.analyzeVideoInput, E.liveMatchBtn, E.cameraSelect, E.modelSelect]) {
+        if (el) el.disabled = on;
+      }
+      if (E.stopBtn) E.stopBtn.disabled = !on;
+    };
+    try {
+      await tf.ready(); try { await tf.setBackend('webgl'); } catch { }
+      // the detector's own smoothing adds lag, so analysis uses an unsmoothed detector
+      await initPoseDetector(E.modelSelect?.value || 'movenet-lightning', { smoothing: false });
+      store.isCamera = false;
+      busy(true);
+      resetReps();
+      showRepCounter(true);
+      const { rows, cancelled } = await analyzeVideoFrames(file, {
+        onProgress: (fraction, frames) => {
+          if (E.statusMsg) E.statusMsg.textContent = `Analyzing every frame… ${Math.round(100 * fraction)}% (${frames} frames)`;
+        },
+      });
+      store.recordedData = rows;
+      if (E.statusMsg) E.statusMsg.textContent = `${cancelled ? 'Stopped' : 'Done'}: ${rows.length} frames analyzed.`;
+      if (rows.length > 5) {
+        showAnalysis(rows, recordingMeta(`${file.name} (every frame${cancelled ? ', stopped early' : ''})`));
+      }
+    } catch (err) {
+      toast('Video analysis error: ' + err.message, 'error');
+    } finally {
+      // live modes create their own (smoothed) detector again
+      try { await store.detector?.dispose(); } catch { }
+      store.detector = null;
+      busy(false);
+    }
+  });
+
+  // Camera switch
+  E.cameraSelect?.addEventListener('change', async (e) => {
+    const selectedModel = E.modelSelect?.value || 'movenet-lightning';
+    if (!store.detector) await initPoseDetector(selectedModel);
+    store.isCamera = true;
+    await startCamera(e.target.value);
+    showRepCounter(true);
+    if (!store.isRunning) { store.isRunning = true; requestAnimationFrame(detectPoseLoop); }
+    toast('Camera switched');
+  });
+
+  // Files panel
+  if (E.toggleFilesBtn) {
+    E.toggleFilesBtn.addEventListener('click', async () => {
+      await loadMyFiles();
+      if (E.filesPanel) E.filesPanel.style.display = (E.filesPanel.style.display === 'block' ? 'none' : 'block');
+    });
+  }
+  if (E.filesTable) E.filesTable.addEventListener('click', handleFilesAction);
+
+  // Auth
+  E.signOutBtn?.addEventListener('click', signOut);
+
+  // Live Match
+  E.liveMatchBtn?.addEventListener('click', async () => {
+    if (!store.template) { toast('Learn from video first.', 'error'); return; }
+    try {
+      await tf.ready(); try { await tf.setBackend('webgl'); } catch { }
+      const selectedModel = E.modelSelect?.value || 'movenet-lightning';
+      if (!store.detector) await initPoseDetector(selectedModel);
+
+      store.isCamera = true;
+      store.match = store.match || {};
+      store.match.enabled = true;
+      store.match.phase = 0; store.match.lastT = null; store.match.state = 0;
+
+      await startCamera(store.els.cameraSelect?.value || null);
+      resetReps();
+      showRepCounter(true);
+
+      if (!store.isRunning) { store.isRunning = true; requestAnimationFrame(detectPoseLoop); }
+
+      toast('Live match started');
+    } catch (err) {
+      toast('Live error: ' + err.message, 'error');
+    }
+  });
+}
+
+// Name of the GPU the browser renders with (an integrated GPU can be several times slower than a discrete one).
+function gpuName() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl');
+    const info = gl?.getExtension('WEBGL_debug_renderer_info');
+    const raw = info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : '';
+    if (/SwiftShader|llvmpipe|Software/i.test(raw)) return 'none – software rendering (very slow)';
+    // "ANGLE (NVIDIA, NVIDIA Quadro P600 (0x00001CBC) Direct3D11 vs_5_0 ps_5_0, D3D11)" -> "NVIDIA Quadro P600"
+    const field = raw.startsWith('ANGLE (') ? raw.split(',')[1] ?? raw : raw;
+    return field.replace(/\(0x[0-9a-f]+\)/i, '').replace(/\s+(Direct3D|OpenGL|Vulkan|Metal).*$/i, '').trim() || 'unknown';
+  } catch { return 'unknown'; }
+}
+
+// ---------------------- bootstrap ----------------------
+(async function bootstrap() {
+  bindEls();
+  initRepCounterUI();
+  store.calibration = loadCalibration();   // the last calibration in this browser (recalibrate for another person)
+  initAnalysis(); // Bind analysis UI events
+  initKeyboardShortcuts(); // Initialize keyboard shortcuts
+
+  if (store.els.statusMsg) store.els.statusMsg.textContent = "Initializing TensorFlow (GPU)...";
+  await tf.ready();
+  try { await tf.setBackend('webgl'); }
+  catch (e) { console.warn("WebGL unavailable, backend:", tf.getBackend()); }
+  store.gpuName = gpuName();
+
+  try { await listCameras(); } catch { }
+  initGraphBG(); renderGraph();
+  wireEvents();
+
+  // Cloud sign-in is optional: without a configured project, or if its script did not load, the app works offline.
+  if (initSupabase()) {
+    store.supabase.auth.onAuthStateChange?.(async (_evt, session) => {
+      updateAuthUI(session?.user || null);
+    });
+    try {
+      const { data: { user } } = await store.supabase.auth.getUser();
+      updateAuthUI(user || null);
+      if (user) { await loadMyFiles(); }
+    } catch (err) {
+      console.warn('Cloud sign-in unavailable:', err);
+    }
+  }
+
+  if (store.els.statusMsg) store.els.statusMsg.textContent = "Ready.";
+  toast('Ready');
+})();

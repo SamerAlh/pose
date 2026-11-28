@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description"
+    content="Real-time pose tracking and analysis with GPU-accelerated AI. Camera-based motion capture, angle measurement, and biomechanical analysis." />
+  <meta name="keywords" content="pose estimation, motion tracking, angle analysis, biomechanics, AI, computer vision" />
+  <title>Pose Tracker – Performance & Analysis</title>
+  <link rel="icon" href="data:,">
+
+
+  <!-- Fonts -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <link rel="stylesheet" href="./css/styles.css">
+</head>
+
+<body>
+  <header>
+    <h1>Pose Tracking (GPU Accelerated)</h1>
+  </header>
+
+  <div id="main">
+    <div class="controls">
+      <!-- Model selector -->
+      <select id="modelSelect" title="Pose Model" aria-label="Pose Model">
+        <option value="blazepose-heavy">BlazePose Heavy (33 pts, highest accuracy)</option>
+        <option value="blazepose-lite">BlazePose Lite (33 pts, faster)</option>
+        <option value="movenet-lightning" selected>MoveNet Lightning (17 pts, fastest)</option>
+        <option value="movenet-thunder">MoveNet Thunder (17 pts, balanced)</option>
+      </select>
+
+      <!-- Plane mode -->
+      <select id="planeModeSelect" title="Plane Mode" aria-label="Plane Mode">
+        <option value="side" selected>Plane: Side (Sagittal)</option>
+        <option value="front">Plane: Front (Frontal)</option>
+        <option value="auto">Plane: Auto</option>
+      </select>
+
+      <button id="togglePlane3DBtn" aria-pressed="false">Use Model 3D: Off</button>
+      <button id="calibrateBtn"
+        title="Stand facing the camera, arms relaxed, legs straight, for about 2 s: measures your own proportions, so a turned view can be corrected exactly">📏 Calibrate</button>
+      <button id="toggleHRBtn" aria-pressed="false" title="Heart rate from face colour (experimental)">❤️ HR: Off</button>
+
+      <!-- Camera & actions -->
+      <select id="cameraSelect" title="Camera" aria-label="Camera"></select>
+      <button id="startCameraBtn">📷 Start Camera</button>
+      <button id="stopBtn" disabled>Stop</button>
+      <button id="toggleAnglesBtn" aria-pressed="false">👁️ Show Angles</button>
+
+      <label for="videoFile" id="videoFileLabel">📁 Load Video</label>
+      <input type="file" id="videoFile" accept="video/*" />
+
+      <!-- Every frame of a video file with its exact time (slower than real time) -->
+      <label for="analyzeVideoFile" id="analyzeVideoLabel" class="action-label"
+        title="Runs the pose model on every frame with its exact time; slower than real time">🎞️ Analyze Video (all frames)</label>
+      <input type="file" id="analyzeVideoFile" accept="video/*" />
+
+      <!-- NEW: Toggles for Recording and Learning -->
+      <button id="recordBtn">🔴 Start Rec</button>
+      <button id="learnBtn">📘 Start Learning</button>
+
+      <!-- Existing Live Match -->
+      <button id="liveMatchBtn">🎥 Live match</button>
+
+      <!-- NEW: CSV Import for Analysis -->
+      <label for="csvImport" id="csvImportLabel" class="action-label">📈 Analysis Import</label>
+      <input type="file" id="csvImport" accept=".csv" />
+
+      <!-- Cloud Files -->
+      <button id="toggleFilesBtn" style="display:none">📂 My Cloud Files</button>
+
+      <!-- Auth -->
+      <div class="auth">
+        <span id="userBadge" class="pill" style="display:none;"></span>
+        <div id="avatar" class="avatar" style="display:none;">👤</div>
+        <button id="signOutBtn" style="display:none;">Sign out</button>
+      </div>
+    </div>
+
+    <div id="statusMsg" role="status"></div>
+    <div id="perfMsg" title="Detection rate, model time per frame, display rate and the GPU in use"></div>
+    <div id="setupMsg" aria-live="polite"
+      title="Camera setup, from the last second: does the camera see the selected plane, the whole body, large enough, with clear keypoints?"></div>
+
+    <div class="viewer">
+      <video id="video" playsinline style="display:none;"></video>
+      <video id="refVideo" playsinline muted loop
+        style="width:240px;height:auto;border:1px solid rgba(255,255,255,.12);border-radius:12px;background:#05080f;display:none"></video>
+
+      <div class="stage">
+        <canvas id="canvas" width="640" height="480" aria-label="Camera output"></canvas>
+        <!-- live rep count over the video (js/repCounterUI.js) -->
+        <div id="repCounter" class="rep-counter idle" hidden>
+          <div id="repCount" class="rep-count" aria-live="polite">0</div>
+          <div id="repLabel" class="rep-label">reps</div>
+          <div id="repDetail" class="rep-detail"></div>
+          <div id="repSets" class="rep-detail"></div>
+          <div class="rep-actions">
+            <button id="repVoiceBtn" type="button" aria-pressed="false">🔈</button>
+            <button id="repResetBtn" type="button" title="Count from zero again">↺</button>
+          </div>
+        </div>
+      </div>
+      <div id="hud">
+        <canvas id="hudCanvas" width="420" height="420" aria-label="Angle HUD"></canvas>
+      </div>
+    </div>
+
+    <canvas id="graphCanvas" width="880" height="220" aria-label="Angle graph"></canvas>
+
+    <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
+      <div>
+        <div style="color:#a7b0c3; font:13px/1.4 Inter,system-ui;">Most flexed (left knee)</div>
+        <canvas id="snapMax" width="360" height="260"
+          style="border:1px solid rgba(255,255,255,.12);border-radius:16px;background:#05080f;"></canvas>
+      </div>
+      <div>
+        <div style="color:#a7b0c3; font:13px/1.4 Inter,system-ui;">Most extended (left knee)</div>
+        <canvas id="snapMin" width="360" height="260"
+          style="border:1px solid rgba(255,255,255,.12);border-radius:16px;background:#05080f;"></canvas>
+      </div>
+    </div>
+
+    <div id="hrPanel" class="hr-panel" style="display:none;">
+      <div class="hr-title">Heart Rate (rPPG, experimental: not reliable while moving)</div>
+      <div class="hr-row">
+        <span id="hrValue">--</span>
+        <span class="hr-unit">BPM</span>
+        <span id="hrQuality" class="hr-quality">--</span>
+      </div>
+      <div class="hr-meter">
+        <div id="hrMeterFill" class="hr-meter-fill"></div>
+      </div>
+      <div class="hr-note">Keep face still, well-lit, and centered.</div>
+    </div>
+
+    <section id="filesPanel" class="files" aria-live="polite">
+      <header>
+        <strong>My Files</strong>
+        <div class="pill">Only visible to you</div>
+      </header>
+      <div id="filesBody">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Size</th>
+              <th>Uploaded</th>
+              <th class="actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="filesTable"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <!-- NEW: Full Screen Analysis Overlay -->
+  <div id="analysisOverlay" class="analysis-modal" style="display:none;">
+    <div class="analysis-content">
+      <div class="analysis-header">
+        <h2>Detailed Analysis</h2>
+        <div class="analysis-actions">
+          <button id="downloadCsvBtn" title="Angles and confidence per frame, with how they were made">⬇ CSV</button>
+          <button id="downloadReportBtn" title="All results of this analysis as JSON">⬇ Report</button>
+          <button id="closeAnalysisBtn">Close</button>
+        </div>
+      </div>
+      <p id="analysisSource" class="hint"></p>
+
+      <div class="chart-container">
+        <p class="hint">Scroll or pinch to zoom, drag to pan. Click a name to show or hide it (left solid, right dashed);
+          dotted lines mark the reps, amber marks cycles flagged in the quality check. Results below are for the whole
+          recording.</p>
+        <div class="chart-wrapper">
+          <canvas id="analysisChart"></canvas>
+        </div>
+      </div>
+
+      <div class="stats-grid">
+        <div class="stat-box">
+          <h3>Timing</h3>
+          <div id="analysisRhythm"></div>
+        </div>
+        <div class="stat-box">
+          <h3>Range of motion</h3>
+          <div id="analysisStats"></div>
+        </div>
+      </div>
+
+      <div class="stat-box analysis-reps">
+        <h3>Reps</h3>
+        <div id="analysisReps"></div>
+      </div>
+    </div>
+  </div>
+
+  <footer></footer>
+
+  <!-- Libraries -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.2.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.0.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5/pose.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <!-- Chart.js & Zoom Plugin for Cool Graphs -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1"></script>
+
+  <script type="module" src="./js/main.js"></script>
+
+  <div id="toasts"></div>
+</body>
+
+</html>
