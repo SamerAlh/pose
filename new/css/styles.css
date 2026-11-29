@@ -415,6 +415,38 @@ canvas {
   display: none;
 }
 
+/* the exercise being counted, and why the last movement did not count */
+.rep-exercise {
+  margin-bottom: 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+}
+
+.rep-exercise:empty,
+.rep-miss:empty {
+  display: none;
+}
+
+.rep-miss {
+  margin-top: 6px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, .18);
+  color: var(--warning);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.rep-counter.missed {
+  animation: repMissed 600ms ease-out;
+}
+
+@keyframes repMissed {
+  from { border-color: var(--warning); box-shadow: 0 0 0 3px rgba(245, 158, 11, .35); }
+  to { border-color: rgba(110, 231, 243, .25); box-shadow: none; }
+}
+
 .rep-actions {
   display: flex;
   justify-content: center;

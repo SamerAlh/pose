@@ -1,7 +1,9 @@
 // js/repCounterUI.js
-// The live rep count over the video: the reps of the current set in large type, the set number, the last rep's
-// duration and the range of the angle that drives the movement, and earlier sets; optionally each count is spoken.
-// Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js).
+// The live rep count over the video: the exercise being counted (its number and the body parts that move), the reps
+// of its current set in large type, the set number, the last rep's duration and range, earlier sets and exercises,
+// and, for a movement that did not count, why ("Go lower", "Lower your arms fully", "Keep your back straight").
+// Counts, cues and new exercises can be spoken. Fed by the detection loop (pose.js) and the frame-by-frame video
+// analysis (videoAnalysis.js).
 
 import { createRepCounter } from './repCounter.js';
 import { angleConfidence } from './angles.js';
@@ -11,14 +13,16 @@ const JOINT = {
   AL: 'left shoulder', AR: 'right shoulder', EL: 'left elbow', ER: 'right elbow', HL: 'left hip', HR: 'right hip',
   KL: 'left knee', KR: 'right knee', TL: 'trunk', TR: 'trunk',
 };
+const PART = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
+const MISS_SHOWN = 4;   // s a "not counted" note stays up
 const VOICE_KEY = 'poseTracker.repVoice';
 let el = null, shownKey = '', voice = false;
 
 export function initRepCounterUI() {
   const byId = (id) => document.getElementById(id);
   el = {
-    box: byId('repCounter'), count: byId('repCount'), label: byId('repLabel'), detail: byId('repDetail'),
-    sets: byId('repSets'), voice: byId('repVoiceBtn'), reset: byId('repResetBtn'),
+    box: byId('repCounter'), exercise: byId('repExercise'), count: byId('repCount'), label: byId('repLabel'),
+    detail: byId('repDetail'), sets: byId('repSets'), miss: byId('repMiss'), voice: byId('repVoiceBtn'), reset: byId('repResetBtn'),
   };
   if (!el.box) { el = null; return; }
   const canSpeak = 'speechSynthesis' in window;
@@ -38,7 +42,7 @@ export function initRepCounterUI() {
 function paintVoice() {
   el.voice.textContent = voice ? '🔊' : '🔈';
   el.voice.setAttribute('aria-pressed', String(voice));
-  el.voice.title = voice ? 'Counts are spoken: click for silence' : 'Speak each count out loud';
+  el.voice.title = voice ? 'Counts and tips are spoken: click for silence' : 'Speak counts and tips out loud';
 }
 
 function speak(text) {
@@ -50,19 +54,38 @@ function speak(text) {
   } catch { /* no speech available */ }
 }
 
+function flash(cls) {
+  if (!el) return;
+  el.box.classList.remove('bump', 'missed');
+  void el.box.offsetWidth;   // restart the animation
+  el.box.classList.add(cls);
+}
+
 /** One analysed frame: its own time (s), the angles measured in it and the pose (null when nobody was found). */
 export function noteRepFrame(t, angles, pose) {
-  const rep = counter.push(t, pose ? angles : null, pose ? angleConfidence(pose) : null);
-  if (!rep) return;
-  if (voice) speak(String(counter.state().count));
-  if (el) {
-    el.box.classList.remove('bump');
-    void el.box.offsetWidth;   // restart the animation
-    el.box.classList.add('bump');
+  const ev = counter.push(t, pose ? angles : null, pose ? angleConfidence(pose) : null);
+  if (!ev) return;
+  if (ev.kind === 'miss') {
+    if (voice) speak(ev.cue);
+    flash('missed');
+    return;
   }
+  if (voice) {
+    const n = String(counter.state().count);
+    speak(ev.newExercise ? `New exercise. ${n}` : ev.backTo ? `Exercise ${ev.exercise} again. ${n}` : n);
+  }
+  flash('bump');
 }
 
 const deg = (v) => (Number.isFinite(v) ? `${Math.round(v)}°` : '–');
+
+// "Go lower · knee 70°, aim 95°"
+function missText(m) {
+  const part = PART[m.joint] ?? '';
+  if (m.fault === 'still') return `${m.cue} · ${part} moved ${deg(Math.abs(m.value))}`;
+  const aim = m.fault === 'return' ? 'start' : m.fault === 'back' ? 'usual' : 'aim';
+  return `${m.cue} · ${part} ${deg(m.value)}, ${aim} ${deg(m.target)}`;
+}
 
 /** Shows the counter's state (cheap when nothing changed: call it at the display rate). */
 export function renderRepCounter() {
@@ -79,18 +102,26 @@ export function renderRepCounter() {
   } else if (done) {
     count = s.done[done - 1];   // the set just finished stays up until the next one starts
     label = `reps · set ${done} done`;
+  } else if (s.pending && !s.exercise) {
+    label = 'first rep seen · counting from the 2nd';
   } else {
     label = 'reps · ready';
   }
+  const exercise = s.exercise ? `Exercise ${s.exercise}${s.label ? ` · ${s.label}` : ''}` : '';
   const earlier = active ? s.done : s.done.slice(0, -1);
-  const sets = earlier.length ? `Earlier sets: ${earlier.join(' · ')}` : '';
-  const key = [count, label, detail, sets, active].join('|');
+  const lines = [];
+  if (earlier.length) lines.push(`Earlier sets: ${earlier.join(' · ')}`);
+  for (const e of s.others) lines.push(`Exercise ${e.n} (${e.label}): ${e.total}`);
+  const miss = s.miss && s.t - s.miss.t < MISS_SHOWN && (!s.last || s.miss.t > s.last.t) ? `✗ Not counted: ${missText(s.miss)}` : '';
+  const key = [exercise, count, label, detail, lines.join('|'), miss, active].join('|');
   if (key === shownKey) return;
   shownKey = key;
+  el.exercise.textContent = exercise;
   el.count.textContent = String(count);
   el.label.textContent = label;
   el.detail.textContent = detail;
-  el.sets.textContent = sets;
+  el.sets.textContent = lines.join(' · ');
+  el.miss.textContent = miss;
   el.box.classList.toggle('idle', !active);
 }
 

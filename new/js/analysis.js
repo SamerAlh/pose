@@ -324,8 +324,17 @@ function innerText(l) {
 function counterCheck(counted, result) {
   const ok = (result.sets || []).filter((s) => s.ok);
   const sets = counted.sets.length > 1 ? ` (${counted.sets.map((s) => s.count).join(' + ')})` : '';
-  const text = `Live rep counter: ${counted.total} movement${counted.total === 1 ? '' : 's'}${sets}`;
-  if (!ok.length) return { text: `${text}.`, cls: 'analysis-note' };
+  const exercises = counted.exercises?.length > 1
+    ? ` in ${counted.exercises.length} exercises: ${counted.exercises.map((e) => `${e.n} (${e.label}) ${e.total}`).join(', ')}` : '';
+  let text = `Live rep counter: ${counted.total} rep${counted.total === 1 ? '' : 's'}${exercises || sets}`;
+  const missed = counted.missed ?? [];
+  if (missed.length) {
+    const why = new Map();
+    for (const m of missed) why.set(m.cue, (why.get(m.cue) ?? 0) + 1);
+    text += `; ${missed.length} not counted (${[...why].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', ')})`;
+  }
+  // the timing analysis counts every movement, the live counter only those matching their exercise
+  if (!ok.length || missed.length || counted.exercises?.length > 1) return { text: `${text}.`, cls: 'analysis-note' };
   const engine = ok.reduce((a, s) => a + (s.inner.find((l) => l.anchors)?.count ?? s.count), 0);
   return counted.total === engine
     ? { text: `${text}, the same as this analysis.`, cls: 'analysis-note' }

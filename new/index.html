@@ -96,10 +96,12 @@
         <canvas id="canvas" width="640" height="480" aria-label="Camera output"></canvas>
         <!-- live rep count over the video (js/repCounterUI.js) -->
         <div id="repCounter" class="rep-counter idle" hidden>
+          <div id="repExercise" class="rep-exercise"></div>
           <div id="repCount" class="rep-count" aria-live="polite">0</div>
           <div id="repLabel" class="rep-label">reps</div>
           <div id="repDetail" class="rep-detail"></div>
           <div id="repSets" class="rep-detail"></div>
+          <div id="repMiss" class="rep-miss" role="status"></div>
           <div class="rep-actions">
             <button id="repVoiceBtn" type="button" aria-pressed="false">🔈</button>
             <button id="repResetBtn" type="button" title="Count from zero again">↺</button>
