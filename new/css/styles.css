@@ -475,6 +475,327 @@ canvas {
   color: var(--brand);
 }
 
+/* the set just finished (js/workoutUI.js): over the bottom of the video, big enough to tap after walking up */
+.set-card {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(110, 231, 243, .35);
+  background: rgba(5, 8, 15, .9);
+  color: var(--text);
+  font-size: 14px;
+  box-shadow: var(--shadow);
+}
+
+.set-card[hidden] {
+  display: none;
+}
+
+.set-card-head,
+.set-card-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.set-card-row {
+  margin-top: 8px;
+}
+
+.set-card-row[hidden] {
+  display: none;
+}
+
+.set-card-head strong {
+  color: var(--brand);
+  font-size: 15px;
+}
+
+.set-card-head select {
+  margin-left: auto;
+  max-width: 45%;
+  padding: 4px 6px;
+  border: var(--border);
+  border-radius: 8px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.set-card button {
+  min-width: 44px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: var(--border);
+  border-radius: 10px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 16px;
+  cursor: pointer;
+}
+
+.set-card button[hidden] {
+  display: none;
+}
+
+.set-card button[aria-pressed="true"] {
+  border-color: rgba(110, 231, 243, .6);
+  color: var(--brand);
+}
+
+.set-card button:disabled {
+  opacity: .4;
+}
+
+.set-card .set-card-x {
+  min-width: 40px;
+  padding: 4px 8px;
+}
+
+.set-card .set-card-link {
+  min-height: 32px;
+  padding: 2px 10px;
+  font-size: 13px;
+  color: var(--brand);
+}
+
+.set-card-exercise {
+  font-weight: 600;
+  font-size: 16px;
+}
+
+.set-card-value {
+  min-width: 6.5em;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.set-card input {
+  min-width: 0;
+  padding: 8px;
+  border: var(--border);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, .35);
+  color: var(--text);
+  font-size: 16px;   /* 16px: phones do not zoom in on focus */
+}
+
+#setCardName {
+  flex: 1;
+}
+
+#setCardWeight {
+  width: 5.5em;
+  text-align: center;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.set-card .set-card-unit {
+  min-width: 44px;
+  padding: 6px 8px;
+  font-size: 14px;
+}
+
+.set-card-last,
+.set-card-info,
+.set-card-note {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.set-card-info,
+.set-card-note {
+  margin-top: 6px;
+}
+
+.set-card-note {
+  color: var(--warning);
+}
+
+.set-card-note:empty,
+.set-card-info:empty {
+  display: none;
+}
+
+/* the workout screen (js/workoutView.js) */
+.workout-content {
+  max-width: 820px;
+}
+
+.workout-header {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.workout-actions-bar {
+  flex-wrap: wrap;
+}
+
+.workout-actions-bar select,
+.workout-actions-bar button {
+  min-height: 36px;
+  padding: 4px 12px;
+  border: var(--border);
+  border-radius: 10px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.workout-actions-bar select option {
+  background: #0b1220;
+}
+
+.workout-actions-bar button[aria-pressed="true"] {
+  border-color: rgba(110, 231, 243, .6);
+  color: var(--brand);
+}
+
+#workoutClose {
+  background: #ff6b6b;
+  color: white;
+  font-weight: 600;
+}
+
+#workoutBody {
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.workout-exercise {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  border: var(--border);
+  background: rgba(255, 255, 255, 0.04);
+  overflow-x: auto;
+}
+
+.workout-exercise h3 {
+  margin: 0;
+  font-size: 16px;
+  color: var(--brand);
+}
+
+.workout-exercise-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.workout-set {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.workout-set-no {
+  min-width: 3.5em;
+  color: var(--muted);
+}
+
+.workout-set-text {
+  flex: 1;
+  min-width: 12em;
+}
+
+.workout-set input,
+.workout-name input {
+  width: 5.5em;
+  padding: 6px;
+  border: var(--border);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, .35);
+  color: var(--text);
+  font-size: 16px;
+}
+
+.workout-name input {
+  width: 13em;
+}
+
+.workout-set button,
+.workout-name button,
+.workout-actions button {
+  min-height: 36px;
+  padding: 4px 12px;
+  border: var(--border);
+  border-radius: 10px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.workout-set .workout-delete {
+  color: var(--danger);
+}
+
+.workout-total,
+.workout-last {
+  margin-top: 6px;
+  color: var(--muted);
+}
+
+.workout-total {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.workout-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.workout-chip {
+  padding: 1px 10px;
+  border-radius: 999px;
+  border: var(--border);
+  font-size: 13px;
+}
+
+.workout-chip.up {
+  border-color: rgba(77, 255, 136, .45);
+  color: var(--success);
+}
+
+.workout-chip.down {
+  border-color: rgba(255, 209, 102, .45);
+  color: var(--warning);
+}
+
+.workout-record {
+  margin-top: 6px;
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.workout-tip {
+  margin-top: 6px;
+  color: var(--brand);
+}
+
+.workout-actions {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 10px;
+}
+
 /* the last rep's tempo, and the target tempo panel */
 .rep-tempo {
   margin-top: 4px;

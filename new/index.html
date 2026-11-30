@@ -71,6 +71,9 @@
       <label for="csvImport" id="csvImportLabel" class="action-label">📈 Analysis Import</label>
       <input type="file" id="csvImport" accept=".csv" />
 
+      <!-- the training log: this workout, history (js/workoutView.js) -->
+      <button id="workoutBtn" type="button" title="This workout and the history of each exercise (kept on this device)">📋 Workout</button>
+
       <!-- Cloud Files -->
       <button id="toggleFilesBtn" style="display:none">📂 My Cloud Files</button>
 
@@ -125,6 +128,42 @@
             </div>
           </div>
         </div>
+        <!-- the set just finished: exercise, reps and weight, saved on this device (js/workoutUI.js) -->
+        <div id="setCard" class="set-card" role="dialog" aria-labelledby="setCardTitle" hidden>
+          <div class="set-card-head">
+            <strong id="setCardTitle">Set done</strong>
+            <select id="setCardProfile" aria-label="Who is training"></select>
+            <button id="setCardSummary" type="button" class="set-card-x" title="This workout so far">📋</button>
+            <button id="setCardClose" type="button" class="set-card-x" aria-label="Close (the set is saved)">✕</button>
+          </div>
+          <div class="set-card-row">
+            <span id="setCardExercise" class="set-card-exercise">Exercise</span>
+            <button id="setCardYes" type="button" hidden>Yes</button>
+            <button id="setCardNo" type="button" hidden>No</button>
+            <button id="setCardChange" type="button" class="set-card-link">name it</button>
+          </div>
+          <div id="setCardNameRow" class="set-card-row" hidden>
+            <input id="setCardName" list="exerciseNames" placeholder="Exercise name, e.g. Squat" aria-label="Exercise name"
+              autocomplete="off" />
+            <button id="setCardNameSave" type="button">Save</button>
+          </div>
+          <div class="set-card-row">
+            <button id="setCardMinus" type="button" aria-label="One rep less">−</button>
+            <span id="setCardReps" class="set-card-value">0 reps</span>
+            <button id="setCardPlus" type="button" aria-label="One rep more">+</button>
+          </div>
+          <div class="set-card-row">
+            <button id="setCardWMinus" type="button" aria-label="Less weight">−</button>
+            <input id="setCardWeight" type="number" min="0" max="1000" step="0.5" inputmode="decimal" aria-label="Weight" />
+            <button id="setCardUnit" type="button" class="set-card-unit" title="Switch between kg and lb">kg</button>
+            <button id="setCardWPlus" type="button" aria-label="More weight">+</button>
+            <button id="setCardNone" type="button" aria-pressed="false" title="No weight (body weight)">none</button>
+            <span id="setCardLast" class="set-card-last"></span>
+          </div>
+          <div id="setCardInfo" class="set-card-info"></div>
+          <div id="setCardNote" class="set-card-note"></div>
+        </div>
+        <datalist id="exerciseNames"></datalist>
       </div>
       <div id="hud">
         <canvas id="hudCanvas" width="420" height="420" aria-label="Angle HUD"></canvas>
@@ -222,6 +261,24 @@
         <h3>Reps</h3>
         <div id="analysisReps"></div>
       </div>
+    </div>
+  </div>
+
+  <!-- the training log: this workout and the history of each exercise (js/workoutView.js) -->
+  <div id="workoutOverlay" class="analysis-modal" style="display:none;" role="dialog" aria-labelledby="workoutTitle">
+    <div class="analysis-content workout-content">
+      <div class="analysis-header workout-header">
+        <h2 id="workoutTitle">This workout</h2>
+        <div class="analysis-actions workout-actions-bar">
+          <select id="workoutProfile" aria-label="Who is training"></select>
+          <button id="workoutUnit" type="button" title="Show weights in kg or lb">kg</button>
+          <button id="workoutTabNow" type="button" aria-pressed="true">Workout</button>
+          <button id="workoutTabHistory" type="button" aria-pressed="false">History</button>
+          <button id="workoutDownload" type="button" title="Download your whole log (a JSON file)">⬇ Log</button>
+          <button id="workoutClose" type="button">Close</button>
+        </div>
+      </div>
+      <div id="workoutBody"></div>
     </div>
   </div>
 

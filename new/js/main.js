@@ -17,7 +17,9 @@ import { initGraphBG, renderGraph } from './graph.js';
 import { learnTemplateFromRows } from './template.js';
 import { initAnalysis, loadCsvFile, showAnalysis } from './analysis.js';
 import { analyzeVideoFrames } from './videoAnalysis.js';
-import { initRepCounterUI, resetReps, showRepCounter } from './repCounterUI.js';
+import { initRepCounterUI, resetReps, showRepCounter, finishReps } from './repCounterUI.js';
+import { initWorkoutUI, setsSavedSince } from './workoutUI.js';
+import { initWorkoutView, openWorkout } from './workoutView.js';
 
 // ---------------------- bind DOM ----------------------
 function bindEls() {
@@ -184,6 +186,7 @@ async function startCameraFlow() {
     await startCamera(store.els.cameraSelect?.value || null);
     resetReps();
     showRepCounter(true);
+    store.cameraStartedAt = Date.now();   // sets saved from now on are this camera session's (summary on Stop)
 
     if (!store.isRunning) {
       store.isRunning = true;
@@ -210,7 +213,12 @@ function stopAll() {
   clearSetupChecks();
   cancelCalibration();
   resetView();
+  finishReps();   // the last set is kept (and saved) even when stopped during its rest
   showRepCounter(false);
+  // after a workout with the camera: its summary
+  const since = store.cameraStartedAt;
+  store.cameraStartedAt = null;
+  if (since) setsSavedSince(since).then((n) => { if (n) openWorkout('now'); }).catch(() => {});
 
   if (store.match) store.match.enabled = false;
 
@@ -473,6 +481,8 @@ function gpuName() {
 (async function bootstrap() {
   bindEls();
   initRepCounterUI();
+  initWorkoutUI();
+  initWorkoutView();
   store.calibration = loadCalibration();   // the last calibration in this browser (recalibrate for another person)
   initAnalysis(); // Bind analysis UI events
   initKeyboardShortcuts(); // Initialize keyboard shortcuts

@@ -720,12 +720,25 @@ export function createRepCounter(options = {}) {
   }
 
   // the current set is over: kept when long enough
+  // the current set is over: kept when long enough, and announced with a 'set' event
   function closeSet() {
     if (ex && cur.length >= o.minSetReps) {
       sets.push({ exercise: ex.n, reps: cur });
       ex.sets++;
+      queue.push(setEvent(ex, cur));
     }
     cur = [];
+  }
+  // A finished set: its exercise (number, the moving joints, the fingerprint of its movement), its reps with their
+  // phases, and the movements of the exercise that did not count during it.
+  function setEvent(e, reps) {
+    const t0 = reps[0].tStart, t1 = reps[reps.length - 1].t;
+    return {
+      kind: 'set', exercise: e.n, set: e.sets, count: reps.length, label: exerciseLabel(refOf(e)), fp: refOf(e),
+      start: t0, end: t1,
+      reps: reps.map((r) => ({ t: r.tFar, key: r.key, from: r.from, to: r.to, timing: r.timing ?? null })),
+      missed: misses.filter((m) => m.exercise === e.n && m.tFar >= t0 - 1 && m.tFar <= t1 + 1).map((m) => m.cue),
+    };
   }
 
   // After a rest the set is over, and the sides start afresh from the present position, once the person is still
@@ -835,8 +848,14 @@ export function createRepCounter(options = {}) {
       }
       return out ?? queue.shift() ?? null;
     },
-    /** End of the data: the current set is closed (kept when long enough). */
-    finish() { if (cur.length) endSet(); },
+    /** End of the data: the current set is closed (kept when long enough). Returns the events still waiting (the
+     *  last set's 'set' event among them). */
+    finish() {
+      if (cur.length) endSet();
+      const out = queue;
+      queue = [];
+      return out;
+    },
     reset,
     /** What the live display needs: the current exercise and set, its reps per side, earlier sets and exercises. */
     state() {

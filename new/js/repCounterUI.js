@@ -8,6 +8,7 @@
 // analysis (videoAnalysis.js).
 
 import { createRepCounter } from './repCounter.js';
+import { noteSetDone, noteWorkoutRep, resetWorkoutRun } from './workoutUI.js';
 import { angleConfidence } from './angles.js';
 import {
   loadTarget, saveTarget, targetText, movementDirection, usualDirection, phaseWords, asTempo, tempoFault, tempoCue,
@@ -121,18 +122,34 @@ export function noteRepFrame(t, angles, pose) {
     while (poses.length && poses[0].t < t - 25) poses.shift();
   }
   const ev = counter.push(t, pose ? angles : null, pose ? angleConfidence(pose) : null);
-  if (!ev) return;
+  if (ev) handleEvent(ev);
+}
+
+function handleEvent(ev) {
   if (ev.kind === 'tempo') { noteTempo(ev); return; }
+  if (ev.kind === 'set') {
+    // the set card (saved on this device; camera only)
+    if (voice) speak(`Set ${ev.set} done. ${ev.count} reps.`);
+    noteSetDone(ev, usualDirection(dirs.get(ev.exercise) ?? []));
+    return;
+  }
   if (ev.kind === 'miss') {
     if (voice) speak(ev.cue);
     flash('missed');
     return;
   }
+  noteWorkoutRep(ev);
   if (voice) {
     const n = String(counter.state().count);
     speak(ev.newExercise ? `New exercise. ${n}` : ev.backTo ? `Exercise ${ev.exercise} again. ${n}` : n);
   }
   flash('bump');
+}
+
+/** The end of a session (camera stopped): the set under way is closed (and saved when long enough). */
+export function finishReps() {
+  for (const ev of counter.finish()) handleEvent(ev);
+  renderRepCounter();
 }
 
 // A counted rep's phases: named by the way its exercise goes (the most common way over its last reps), shown, and
@@ -213,6 +230,7 @@ export function renderRepCounter() {
 /** Count from zero (new session, new recording, or the ↺ button). */
 export function resetReps() {
   counter.reset();
+  resetWorkoutRun();
   poses = [];
   dirs = new Map();
   tempo = null;
