@@ -470,6 +470,97 @@ canvas {
   background: var(--panel-hover);
 }
 
+.rep-actions button[aria-pressed="true"] {
+  border-color: rgba(110, 231, 243, .5);
+  color: var(--brand);
+}
+
+/* the last rep's tempo, and the target tempo panel */
+.rep-tempo {
+  margin-top: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.rep-tempo:empty {
+  display: none;
+}
+
+.rep-tempo.ok {
+  color: var(--success);
+}
+
+.rep-tempo-panel {
+  margin-top: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, .06);
+  text-align: left;
+  pointer-events: auto;
+}
+
+.rep-tempo-panel[hidden] {
+  display: none;
+}
+
+.rep-tempo-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--brand);
+}
+
+.rep-tempo-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.rep-tempo-grid label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.rep-tempo-grid input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px;
+  border: var(--border);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .35);
+  color: var(--text);
+  font-size: 16px;   /* 16px: phones do not zoom in on focus */
+  text-align: center;
+}
+
+.rep-tempo-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.rep-tempo-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.rep-tempo-buttons button {
+  padding: 4px 14px;
+  border: var(--border);
+  border-radius: 999px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 14px;
+  cursor: pointer;
+}
+
 #graphCanvas {
   width: 100%;
   max-width: 880px;
@@ -749,6 +840,53 @@ canvas {
   margin: 12px 0 6px;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* key positions of a rep (js/tempoView.js) */
+#analysisTempo {
+  font-size: 13px;
+  color: #e6ecff;
+  line-height: 1.6;
+}
+
+.key-poses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 4px 0 10px;
+}
+
+.key-pose {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.key-pose canvas {
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 10px;
+}
+
+.key-pose figcaption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 132px;
+  font-size: 12px;
+  line-height: 1.3;
+  text-align: center;
+  color: var(--muted);
+}
+
+.key-pose figcaption strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tempo-typical {
+  font-weight: 600;
 }
 
 .analysis-table {

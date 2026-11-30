@@ -11,6 +11,7 @@
 import { isNum, median, mean, clamp, robustSigma, hampel, resampleUniform, butter2Lowpass, filtfilt, tCrit975 } from './dsp.js';
 import { lagProfiles, similarity, pickRepeatLag, spectralPeriod, nestedPeriods } from './period.js';
 import { findSets, frameMatcher, segmentCycles, anchorFits, subAnchors, unitPattern, cycleStats, repPhases } from './segment.js';
+import { keyPositions, phaseStats } from './phases.js';
 
 export const TIMING_DEFAULTS = {
   fs: null,             // analysis rate (Hz); null = the recording's own frame rate
@@ -35,6 +36,7 @@ export const TIMING_DEFAULTS = {
   turnSpeed: 0.25,      // fraction of peak joint speed that marks a turnaround
   holdSpeed: 0.1,       // fraction of peak joint speed that counts as still
   weights: null,        // optional { channel: multiplier }
+  phases: {},           // key positions and phase timing: overrides of phases.js PHASE_DEFAULTS
   mirrorPairs: 'auto',  // [['KL','KR'], …], 'auto' pairs names ending in L/R, or null
 };
 
@@ -164,8 +166,25 @@ function analyzeSet(pre, a, b, { fs, t0, fc, names, mirror, frames, o }) {
   const base = { ok: false, start: toTime(0), end: toTime(n - 1) };
   const means = pre.X.map((x) => meanOf(x.subarray(a, b)));
   const X = pre.X.map((x, c) => centered(x.subarray(a, b), means[c]));
+  // key positions and the phases of every rep (times in s)
+  const keysOf = (w) => {
+    const kp = keyPositions(X, w, fs, { means, noise: pre.noise, fc, ...o.phases });
+    if (!kp) return null;
+    const stats = phaseStats(kp, fs);
+    return {
+      keys: kp.keys.map((k) => ({ ...k, at: k.at.map(toTime) })),
+      far: kp.far, path: kp.path,
+      reps: kp.reps.map((r) => ({
+        ...r, start: toTime(r.start), end: toTime(r.end), turn: toTime(r.turn),
+        phases: r.phases.map((ph) => ({ ...ph, a: toTime(ph.a), b: toTime(ph.b), dur: (ph.b - ph.a) / fs })),
+      })),
+      stats,
+      stops: kp.stops.map((s) => ({ ...s, m: toTime(s.m), a: toTime(s.a), b: toTime(s.b) })),
+      components: kp.components, speedNoise: kp.speedNoise, tolerance: kp.tolerance,
+    };
+  };
   // without a repetition there is no period, but a single rep still has its phases
-  const single = (reason) => ({ ...base, reason, reps: repPhases(X, pre.w, fs, o)?.map(toRep) ?? null });
+  const single = (reason) => ({ ...base, reason, reps: repPhases(X, pre.w, fs, o)?.map(toRep) ?? null, keys: keysOf(pre.w) });
   // lag search on a ~30 Hz copy (lags in its samples), everything else at the full rate
   const q = decimation(fs), fsd = fs / q, Xd = X.map((x) => decimate(x, q)), varD = Xd.map(meanSquare);
   const range = lagRange(Xd[0].length, fsd, o);
@@ -233,6 +252,7 @@ function analyzeSet(pre, a, b, { fs, t0, fc, names, mirror, frames, o }) {
     driftPerCycle: stats.driftPerCycle,
     inner,
     reps: phases ? phases.map(toRep) : null,
+    keys: keysOf(w),
     voters: {
       similarity: rep.lag / fsd,
       spectrum: spec?.period ?? NaN,

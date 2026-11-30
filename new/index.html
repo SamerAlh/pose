@@ -100,11 +100,29 @@
           <div id="repCount" class="rep-count" aria-live="polite">0</div>
           <div id="repLabel" class="rep-label">reps</div>
           <div id="repDetail" class="rep-detail"></div>
+          <div id="repTempo" class="rep-tempo"></div>
           <div id="repSets" class="rep-detail"></div>
           <div id="repMiss" class="rep-miss" role="status"></div>
           <div class="rep-actions">
             <button id="repVoiceBtn" type="button" aria-pressed="false">🔈</button>
+            <button id="repTempoBtn" type="button" aria-pressed="false" aria-controls="repTempoPanel">⏱</button>
             <button id="repResetBtn" type="button" title="Count from zero again">↺</button>
+          </div>
+          <!-- target tempo (js/tempo.js): seconds down, at the bottom, up, at the top -->
+          <div id="repTempoPanel" class="rep-tempo-panel" hidden>
+            <div class="rep-tempo-title">Target tempo, in seconds</div>
+            <div class="rep-tempo-grid">
+              <label>Down <input id="tempo_down" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="3"></label>
+              <label>Bottom <input id="tempo_bottom" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
+              <label>Up <input id="tempo_up" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
+              <label>Top <input id="tempo_top" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="0"></label>
+            </div>
+            <div class="rep-tempo-hint">Like 3-1-1-0: 3 s down, 1 s pause at the bottom, 1 s up, no pause at the top. A rep
+              that rushes a phase still counts and gets a tip.</div>
+            <div class="rep-tempo-buttons">
+              <button id="tempoSave" type="button">Set</button>
+              <button id="tempoOff" type="button">Off</button>
+            </div>
           </div>
         </div>
       </div>
@@ -193,6 +211,11 @@
           <h3>Range of motion</h3>
           <div id="analysisStats"></div>
         </div>
+      </div>
+
+      <div class="stat-box analysis-reps">
+        <h3>Tempo and key positions</h3>
+        <div id="analysisTempo"></div>
       </div>
 
       <div class="stat-box analysis-reps">

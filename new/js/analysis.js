@@ -15,6 +15,7 @@ import { viewOffset, projectionErrorBound } from './quality.js';
 import { bodyAngles2D } from './angles.js';
 import { viewOverTime, viewCorrection, stretchPose } from './calibration.js';
 import { countReps } from './repCounter.js';
+import { renderTempoBox } from './tempoView.js';
 
 const KEYS = ['AL', 'AR', 'EL', 'ER', 'HL', 'HR', 'KL', 'KR', 'TL', 'TR'];
 const FLEX_KEYS = ['EL', 'ER', 'HL', 'HR', 'KL', 'KR'];
@@ -91,6 +92,7 @@ export function showAnalysis(rows, meta = {}) {
   E.analysisRhythm.textContent = 'Analyzing…';
   E.analysisStats.replaceChildren();
   E.analysisReps.replaceChildren();
+  E.analysisTempo?.replaceChildren();
   // let the view paint before the CPU-heavy analysis
   setTimeout(() => {
     const notes = [];
@@ -111,6 +113,7 @@ export function showAnalysis(rows, meta = {}) {
     renderTiming(result, notes, counted);
     renderRom(rom);
     renderReps(result, rom);
+    if (E.analysisTempo) renderTempoBox(E.analysisTempo, result, data);
   }, 30);
 }
 
@@ -461,18 +464,18 @@ function renderReps(result, rom) {
       if ((result.sets || []).length > 1) box.appendChild(el('h4', `Set ${i + 1}`));
       box.appendChild(table(['Rep', 'Time (s)', 'Cycle (s)', 'Timing ±', 'Size', 'Quality'], rows));
     }
-    if (s.reps?.length) {
+    if (!s.ok && s.reps?.length) {
       // without a period the movements are the measured windows, so they carry the quality check themselves
-      const head = ['Movement', 'Start (s)', 'Out (s)', 'Hold (s)', 'Back (s)', 'Pause (s)'];
-      box.appendChild(table(s.ok ? head : [...head, 'Quality'], s.reps.map((r, j) => {
-        const row = [String(j + 1), fmt(r.start, 2), fmt(r.out, 2), fmt(r.hold, 2), fmt(r.back, 2), fmt(r.pause, 2)];
-        return s.ok ? row : [...row, qualityCell(rom, (w) => w.set === i && w.rep === j)];
-      })));
+      const head = ['Movement', 'Start (s)', 'Out (s)', 'Hold (s)', 'Back (s)', 'Pause (s)', 'Quality'];
+      box.appendChild(table(head, s.reps.map((r, j) => [
+        String(j + 1), fmt(r.start, 2), fmt(r.out, 2), fmt(r.hold, 2), fmt(r.back, 2), fmt(r.pause, 2),
+        qualityCell(rom, (w) => w.set === i && w.rep === j),
+      ])));
     }
   }
   box.appendChild(el('div', 'Rep time marks the middle of its fastest movement; "Size" is relative to a typical rep. '
-    + 'Phases come from joint speed: out and back are movement, hold and pause are near-still time. '
-    + 'Quality applies to the cycle from a rep to the next (amber in the chart).', 'analysis-note'));
+    + 'Quality applies to the cycle from a rep to the next (amber in the chart). The phases of every rep are under '
+    + 'Tempo and key positions.', 'analysis-note'));
   box.appendChild(el('div', DISCLAIMER, 'analysis-note'));
 }
 

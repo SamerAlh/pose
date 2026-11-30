@@ -25,6 +25,9 @@
 //
 // Pure computation (no DOM): the same counter runs live, on a recording and in the bench.
 
+import { repTiming, PHASE_DEFAULTS } from './timing/phases.js';
+import { butter2Lowpass, filtfilt } from './timing/dsp.js';
+
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
 function median(a) {
@@ -86,7 +89,8 @@ function createFilter(o) {
     && Math.abs(v - prev) > Math.max(o.jumpMin, o.maxSpeed * (t - prevT));
   return {
     reset() { hist = []; s1 = s2 = NaN; lastValid = -Infinity; prev = NaN; prevT = -Infinity; glitch = null; },
-    /** Cleaned value at time t; `fresh` is false while a missing value is bridged with the last one. */
+    /** Cleaned value at time t; `fresh` is false while a missing value is bridged with the last one; raw: the value
+     *  measured (NaN when missing or a glitch). */
     push(t, v) {
       if (isNum(v)) {
         if (glitch) {
@@ -97,7 +101,7 @@ function createFilter(o) {
         prevT = t;
         if (glitch) v = NaN;
       }
-      if (!isNum(v)) return { v: t - lastValid <= o.maxHold ? s2 : NaN, fresh: false };
+      if (!isNum(v)) return { v: t - lastValid <= o.maxHold ? s2 : NaN, fresh: false, raw: NaN };
       const dt = t - lastValid;
       if (!(dt <= o.maxHold)) { hist = []; s1 = s2 = NaN; }
       lastValid = t;
@@ -106,14 +110,14 @@ function createFilter(o) {
       const m = median(hist);
       if (!isNum(s2)) {
         // start from the median of a few frames, not from one possibly noisy frame
-        if (hist.length < Math.min(3, o.medianOf)) return { v: NaN, fresh: false };
+        if (hist.length < Math.min(3, o.medianOf)) return { v: NaN, fresh: false, raw: v };
         s1 = s2 = m;
       } else {
         const a = 1 - Math.exp(-2 * Math.PI * o.cutoffHz * dt);
         s1 += a * (m - s1);
         s2 += a * (s1 - s2);
       }
-      return { v: s2, fresh: true };
+      return { v: s2, fresh: true, raw: v };
     },
   };
 }
@@ -129,6 +133,10 @@ function createSide(keys, o) {
   // rest: the position when this set's counting began, which sets the direction until the first rep
   let tp = null, tpKind = -1, low = null, rest = null, fresh = true, swings = [], fars = [];
   let wobble = 0;   // robust SD of the coordinate while still (keypoint jitter, sway), measured at rest only
+  let vNoise = 0;   // RMS speed of the coordinate while still (for timing the phases)
+  // the last rep, until its way back is over; then the job that times its phases (repTiming) waits in timings for the
+  // counter, which runs it only when the rep has no timing yet (both sides usually see the same rep)
+  let open = null, timings = [], lastFarK = -Infinity;
 
   function project(y) {
     if (!axis) return NaN;
@@ -303,6 +311,12 @@ function createSide(keys, o) {
       const last2 = vals.slice(0, Math.ceil((2 / 3) * vals.length)), m = median(last2);
       const sd = 1.4826 * median(last2.map((v) => Math.abs(v - m)));
       wobble = wobble ? 0.8 * wobble + 0.2 * sd : sd;
+      let vs = 0, vk = 0;
+      for (let i = 1; i + 1 < recent.length; i++) {
+        const dt = recent[i - 1].t - recent[i + 1].t;
+        if (dt > 0) { vs += ((pOf(recent[i - 1]) - pOf(recent[i + 1])) / dt) ** 2; vk++; }
+      }
+      if (vk) vNoise = vNoise ? 0.8 * vNoise + 0.2 * Math.sqrt(vs / vk) : Math.sqrt(vs / vk);
       const last1 = recent.slice(0, Math.ceil(vals.length / 3)), m1 = median(last1.map(pOf));
       if (tp && tpKind < 0 && Math.abs(m1 - pOf(tp)) < 0.5 * o.minSwing) {   // still at the start, not holding out
         tp = low = last1.reduce((a, s) => (Math.abs(pOf(s) - m1) < Math.abs(pOf(a) - m1) ? s : a));
@@ -372,6 +386,12 @@ function createSide(keys, o) {
     for (let i = iExt - 1; i > iFrom; i--) if (pOf(buf[i]) - pTp <= tolS) { st = buf[i]; break; }
     const ys = {}, yf = {};
     for (let c = 0; c < C; c++) { ys[keys[c][0]] = st.y[c]; yf[keys[c][0]] = ext.y[c]; }
+    // its phases are timed once the way back is over (checkOpen), on frames from well before it left the start (the
+    // turning point can sit in the slow start of the move) but after the previous rep's far point
+    let w = iFrom;
+    while (w > 0 && buf[w - 1].t >= from.t - 4 && buf[w - 1].k > lastFarK) w--;
+    open = { kWin: buf[w].k, kFrom: from.k, kFar: ext.k, tFar: ext.t, readyT: NaN };
+    lastFarK = ext.k;
     return {
       t: now.t, tFar: ext.t, tStart: from.t, span: [a, Math.max(b, a + 0.05)],
       swing, size: A > 0 ? swing / A : 1, key: keys[main], from: from.y[main], to: ext.y[main], conf: median(confs),
@@ -379,8 +399,94 @@ function createSide(keys, o) {
     };
   }
 
+  // The way back of the last rep is over when the zigzag turned at the start side (straight into the next rep), or
+  // when the coordinate is back near the start position and has stayed still for a moment; its phases are then timed.
+  function checkOpen(now) {
+    if (!open) return;
+    const i0 = indexOf(open.kWin), iFrom = indexOf(open.kFrom), iFar = indexOf(open.kFar);
+    if (i0 < 0 || iFrom < 0 || now.t - open.tFar > o.maxIdle) { open = null; return; }
+    let done = tpKind < 0 && !!tp && tp.k > open.kFar;
+    // positions on the present coordinate (its centre moves as it is updated)
+    const p = pOf(now), pA = pOf(buf[iFrom]), swing = pOf(buf[iFar]) - pA;
+    if (!done && isNum(open.readyT)) done = now.t >= open.readyT + 0.3;   // some of the stop after it, for the low-pass
+    else if (!done && isNum(p) && swing > 0 && p - pA <= 0.3 * swing) {
+      let lo = Infinity, hi = -Infinity, span = 0;
+      for (let i = buf.length - 1; i >= 0 && buf[i].t >= now.t - 0.3; i--) {
+        const q = pOf(buf[i]);
+        if (q < lo) lo = q;
+        if (q > hi) hi = q;
+        span = now.t - buf[i].t;
+      }
+      if (span >= 0.25 && hi - lo < Math.max(0.02 * swing, 3 * wobble, 1.5)) open.readyT = now.t;   // (the slow end of a smooth move is not still)
+    }
+    if (!done) return;
+    const frames = buf.slice(i0), iF = iFar - i0;
+    timings.push({
+      tFarRep: open.tFar,
+      run: () => {
+        const zp = zeroPhase(frames);
+        return repTiming(frames.map((f) => f.t), zp ? zp.p : frames.map(pOf), iF, PHASE_DEFAULTS, zp ? zp.noise : vNoise);
+      },
+    });
+    open = null;
+  }
+
+  // The coordinate over past frames from the measured angles, low-passed forwards and backwards: a rep is timed after
+  // it is over, so its coordinate need not lag (the live filter delays a turn more after a fast move than after a
+  // slow one, which would shift time from the slow phase to the fast one). Single-frame glitches are removed by a
+  // centred median first; the cutoff is 8 harmonics of the rep, within 2.5–12 Hz (as in the timing engine).
+  // noise: the speed of a still body on this coordinate, from the angles' white noise (robust σ of what the low-pass
+  // removed) through the low-pass and the derivative, as in the timing engine (phases.js keyPositions).
+  function zeroPhase(frames) {
+    const n = frames.length;
+    if (!axis || n < 8) return null;
+    const dts = [];
+    for (let i = 1; i < n; i++) dts.push(frames[i].t - frames[i - 1].t);
+    const fs = 1 / median(dts), T = frames[n - 1].t - frames[0].t;
+    const fc = Math.min(Math.max(8 / Math.max(T, 0.5), 2.5), 12, 0.4 * fs);
+    const coef = butter2Lowpass(fc, fs), pad = Math.max(9, Math.round(3 * fs / fc));
+    const p = new Float64Array(n);
+    let seen = 0, noise2 = 0;
+    for (let c = 0; c < C; c++) {
+      const u = axis.u[c];
+      if (!u) continue;
+      const x = new Float64Array(n), w = new Float64Array(5);
+      for (let i = 0; i < n; i++) {
+        let k = 0;
+        for (let j = Math.max(0, i - 2); j <= Math.min(n - 1, i + 2); j++) {
+          const v = frames[j].raw[c];
+          if (!(v === v)) continue;
+          let at = k++;   // insertion sort into w[0…k)
+          while (at > 0 && w[at - 1] > v) { w[at] = w[at - 1]; at--; }
+          w[at] = v;
+        }
+        x[i] = !k ? NaN : k % 2 ? w[k >> 1] : 0.5 * (w[k / 2 - 1] + w[k / 2]);
+      }
+      let last = -1;
+      for (let i = 0; i < n; i++) {
+        if (!isNum(x[i])) continue;
+        for (let k = last + 1; k < i; k++) x[k] = last < 0 ? x[i] : x[last] + (x[i] - x[last]) * (k - last) / (i - last);
+        last = i;
+      }
+      if (last < 0) continue;
+      for (let k = last + 1; k < n; k++) x[k] = x[last];
+      const y = filtfilt(coef, x, pad), res = [];
+      for (let i = 0; i < n; i++) {
+        p[i] += u * (y[i] - axis.mu[c]);
+        if (isNum(frames[i].raw[c])) res.push(Math.abs(frames[i].raw[c] - y[i]));
+      }
+      const sd = Math.max(1.4826 * median(res), 0.2);
+      noise2 += u * u * sd * sd;
+      seen += u * u;
+    }
+    const gain = 2 * Math.PI * Math.sqrt((2 / fs) * fc ** 3 * Math.PI / (8 * Math.SQRT2));
+    return seen >= 0.7 ? { p, noise: gain * Math.sqrt(noise2) } : null;
+  }
+
   function restart(keepS) {
     while (buf.length && buf[0].t < lastT - keepS) buf.shift();
+    open = null;
+    lastFarK = -Infinity;
     axis = repU = repLow = chgU = null;
     version++;
     axisT = -Infinity;
@@ -395,22 +501,25 @@ function createSide(keys, o) {
     push(t, angles, conf) {
       if (!(t > lastT)) return null;
       lastT = t;
-      const y = new Float64Array(C), cc = new Float32Array(C);
+      const y = new Float64Array(C), raw = new Float64Array(C), cc = new Float32Array(C);
       let freshAny = false;
       for (let c = 0; c < C; c++) {
         const v = angles?.[keys[c]], q = conf?.[keys[c]];
         const ok = isNum(v) && !(q < o.confMin);
         const r = filters[c].push(t, ok ? v : NaN);
         y[c] = r.v;
+        raw[c] = r.raw;
         cc[c] = ok ? (isNum(q) ? q : 1) : 0;
         freshAny ||= r.fresh;
       }
       if (!freshAny) return null;   // nothing measured in this frame
-      const s = { k: next++, t, y, c: cc, p: NaN, v: -1 };
+      const s = { k: next++, t, y, raw, c: cc, p: NaN, v: -1 };
       buf.push(s);
       while (buf[0].t < t - o.keep) buf.shift();
       if (t - axisT >= o.axisEvery) { axisT = t; updateAxis(t); }
-      return step(s);
+      const ev = step(s);
+      checkOpen(s);
+      return ev;
     },
     // how far out the side is now, as a share of its typical swing (0 at the start position)
     away() {
@@ -431,6 +540,9 @@ function createSide(keys, o) {
       }
       return false;
     },
+    /** A rep whose way back is over (oldest first): { tFarRep, run() → its phases or null }, or null. Run it in the
+     *  same frame (it uses the present coordinate). */
+    takeTiming: () => timings.shift() ?? null,
     // a new set: the coordinate and the turning points start over from the present position
     restart: () => restart(1),
     reset() {
@@ -438,6 +550,8 @@ function createSide(keys, o) {
       buf = [];
       lastT = -Infinity;
       wobble = 0;
+      vNoise = 0;
+      timings = [];
       restart(0);
     },
   };
@@ -551,6 +665,7 @@ export function createRepCounter(options = {}) {
   const sides = Object.entries(o.sides).map(([name, keys]) => ({ name, side: createSide(keys, o) }));
   let exercises = [], ex = null, sets = [], cur = [], pending = [], recent = [], misses = [], lastT = -Infinity;
   let restartDue = false;   // the sides start afresh at the next still moment
+  let queue = [];   // events waiting for the next frames (a rep's phases, when a count came in the same frame)
 
   const refOf = (e) => combine(e.reps.slice(-o.refReps).map((c) => c.fp), median);
   // both sides seen moving together in most recent reps: cues speak of both arms, knees…
@@ -564,6 +679,7 @@ export function createRepCounter(options = {}) {
       const overlap = Math.min(r.span[1], ev.span[1]) - Math.max(r.span[0], ev.span[0]);
       if (overlap > 0.3 * Math.min(r.span[1] - r.span[0], ev.span[1] - ev.span[0])) {
         r.sides.push(name);
+        r.farBy[name] = ev.tFar;
         r.span = [Math.min(r.span[0], ev.span[0]), Math.max(r.span[1], ev.span[1])];
         r.swing = Math.max(r.swing, ev.swing);
         r.fp = combine([r.fp, fingerprint(ev)], meanOf);
@@ -573,6 +689,22 @@ export function createRepCounter(options = {}) {
       }
     }
     return false;
+  }
+
+  // A rep's phases, once its way back is over: kept with the rep (the first side to finish times it), and sent on
+  // as a 'tempo' event when the rep counts. pauseBefore: since the set's previous rep came back.
+  function noteTiming(name, job) {
+    const c = [...recent].reverse().find((r) => r.farBy?.[name] === job.tFarRep);
+    if (!c || c.timing) return;
+    const tm = job.run();
+    if (!tm) return;
+    c.timing = tm;
+    if (c.status === 'counted') queueTempo(c);
+  }
+  function queueTempo(c) {
+    const i = cur.indexOf(c), prev = i > 0 ? cur[i - 1] : null, gap = prev?.timing ? c.timing.t0 - prev.timing.t3 : NaN;
+    c.timing.pauseBefore = gap >= 0 && gap < o.rest ? gap : NaN;
+    queue.push({ kind: 'tempo', n: c.n, exercise: c.exercise, set: c.set, timing: c.timing, rep: c });
   }
 
   function countRep(c) {
@@ -621,6 +753,7 @@ export function createRepCounter(options = {}) {
     pending = [];
     let rep = null;
     for (const c of list) rep = countRep(c);
+    for (const c of list) if (c.timing) queueTempo(c);
     rep.newExercise = !earlier && exercises.length > 1;
     rep.backTo = !!earlier;
     return rep;
@@ -663,6 +796,7 @@ export function createRepCounter(options = {}) {
     pending = [];
     recent = [];
     misses = [];
+    queue = [];
     lastT = -Infinity;
     restartDue = false;
     for (const s of sides) s.side.reset();
@@ -680,9 +814,10 @@ export function createRepCounter(options = {}) {
       if (angles) {
         for (const s of sides) {
           const ev = s.side.push(t, angles, conf);
+          for (let job = s.side.takeTiming(); job; job = s.side.takeTiming()) noteTiming(s.name, job);
           if (!ev || attach(s.name, ev)) continue;
           const c = {
-            t: ev.t, tFar: ev.tFar, tStart: ev.tStart, span: ev.span.slice(), sides: [s.name], key: ev.key,
+            t: ev.t, tFar: ev.tFar, tStart: ev.tStart, span: ev.span.slice(), sides: [s.name], farBy: { [s.name]: ev.tFar }, key: ev.key,
             from: ev.from, to: ev.to, conf: ev.conf, size: ev.size, swing: ev.swing, fp: fingerprint(ev),
           };
           recent.push(c);
@@ -698,7 +833,7 @@ export function createRepCounter(options = {}) {
         // a hold at the far position does not end the set
         if ((idle >= o.rest && !sides.some((s) => s.side.away() > 0.5)) || idle >= o.maxIdle) endSet();
       }
-      return out;
+      return out ?? queue.shift() ?? null;
     },
     /** End of the data: the current set is closed (kept when long enough). */
     finish() { if (cur.length) endSet(); },
@@ -708,8 +843,10 @@ export function createRepCounter(options = {}) {
       const only = (name) => cur.filter((r) => r.sides.length === 1 && r.sides[0] === name).length;
       const totals = new Map();
       for (const s of kept()) totals.set(s.exercise, (totals.get(s.exercise) ?? 0) + s.reps.length);
+      const timed = [...cur].reverse().find((r) => r.timing);
       return {
         exercise: ex?.n ?? 0, label: ex ? exerciseLabel(refOf(ex)) : '',
+        tempo: timed ? { n: timed.n, ...timed.timing } : null,
         set: ex ? ex.sets + 1 : 1, count: cur.length, last: cur[cur.length - 1] ?? null,
         bySide: Object.fromEntries(sides.map((s) => [s.name, only(s.name)])),
         done: sets.filter((s) => s.exercise === ex?.n).map((s) => s.reps.length),
@@ -725,7 +862,10 @@ export function createRepCounter(options = {}) {
         total: all.reduce((a, s) => a + s.reps.length, 0),
         sets: all.map((s) => ({
           exercise: s.exercise, start: s.reps[0].tStart, end: s.reps[s.reps.length - 1].t, count: s.reps.length,
-          reps: s.reps.map((r) => ({ t: r.tFar, sides: r.sides, joint: r.key, from: r.from, to: r.to, size: r.size })),
+          reps: s.reps.map((r) => ({
+            t: r.tFar, sides: r.sides, joint: r.key, from: r.from, to: r.to, size: r.size,
+            timing: r.timing ? { out: r.timing.out, hold: r.timing.hold, back: r.timing.back, pauseBefore: r.timing.pauseBefore, mids: r.timing.mids } : null,
+          })),
         })),
         exercises: exercises.map((e) => ({
           n: e.n, label: exerciseLabel(refOf(e)),

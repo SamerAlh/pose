@@ -65,6 +65,7 @@ function bindEls() {
     analysisStats: byId('analysisStats'),
     analysisRhythm: byId('analysisRhythm'),
     analysisReps: byId('analysisReps'),
+    analysisTempo: byId('analysisTempo'),
     closeAnalysisBtn: byId('closeAnalysisBtn'),
     downloadCsvBtn: byId('downloadCsvBtn'),
     downloadReportBtn: byId('downloadReportBtn'),
