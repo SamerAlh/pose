@@ -1,17 +1,20 @@
 // js/workoutView.js
 // The workout screen. "This workout": the workout under way (or the last one), exercise by exercise: every set with
 // its reps and weight (tap ✎ to correct or delete), the total, what changed since the last workout with the same
-// exercise, records, and at most two suggestions (coach.js). "History": each exercise's workouts and records. Who is
-// training and the unit (kg or lb) can be switched here, the workout finished, and the whole log downloaded (it stays
-// on this device otherwise).
+// exercise, records, and at most two suggestions (coach.js). "History": each exercise's workouts and records, and the
+// backup: the whole log saved to a file, or loaded back from one (a new phone, a cleared browser; the log stays on
+// this device otherwise). Who is training and the unit (kg or lb) can be switched here, and the workout finished.
 
 import * as log from './trainingLog.js';
 import { byExercise, summarize, changes, records, suggestions, kgText } from './coach.js';
 import { phaseWords } from './tempo.js';
 import { downloadFile } from './utils.js';
+import { toast } from './toast.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 const JOINT = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
+const BACKUP_KEY = 'poseTracker.lastBackup';
+const MAX_BACKUP_MB = 50;
 let el = null, tab = 'now', profile = null, editing = null;
 
 function node(tag, text, cls) {
@@ -35,7 +38,7 @@ export function initWorkoutView() {
   const byId = (id) => document.getElementById(id);
   el = {
     overlay: byId('workoutOverlay'), title: byId('workoutTitle'), body: byId('workoutBody'), profile: byId('workoutProfile'),
-    unit: byId('workoutUnit'), now: byId('workoutTabNow'), history: byId('workoutTabHistory'), download: byId('workoutDownload'),
+    unit: byId('workoutUnit'), now: byId('workoutTabNow'), history: byId('workoutTabHistory'), file: byId('workoutRestoreFile'),
     close: byId('workoutClose'), open: byId('workoutBtn'),
   };
   if (!el.overlay) { el = null; return; }
@@ -43,7 +46,11 @@ export function initWorkoutView() {
   el.now.addEventListener('click', () => { tab = 'now'; render(); });
   el.history.addEventListener('click', () => { tab = 'history'; render(); });
   el.open?.addEventListener('click', () => openWorkout('now'));
-  el.download.addEventListener('click', download);
+  el.file?.addEventListener('change', () => {
+    const file = el.file.files?.[0];
+    el.file.value = '';   // the same file can be chosen again
+    if (file) restore(file);
+  });
   el.unit.addEventListener('click', async () => {
     profile.unit = profile.unit === 'kg' ? 'lb' : 'kg';
     await log.saveProfile(profile);
@@ -141,7 +148,12 @@ function setRow(s, i, rerender) {
 
 async function renderNow() {
   const session = await lastSession();
-  if (!session) return [node('p', 'No workout yet. When the camera counts a set, it is saved here with its reps and weight.', 'hint')];
+  if (!session) {
+    el.title.textContent = 'This workout';
+    const restoreRow = node('div', null, 'workout-actions');
+    restoreRow.append(node('span', 'A log from another phone?', 'hint'), button('⬆ Load a backup', chooseBackup, 'workout-restore'));
+    return [node('p', 'No workout yet. When the camera counts a set, it is saved here with its reps and weight.', 'hint'), restoreRow];
+  }
   const sets = await log.setsOfSession(session.id);
   if (!sets.length) return [node('p', 'No sets in this workout yet.', 'hint')];
   const out = [];
@@ -218,7 +230,7 @@ function nameControl(g) {
 async function renderHistory() {
   el.title.textContent = 'History';
   const exercises = await log.exercisesOf(profile.id);
-  if (!exercises.length) return [node('p', 'No named exercises yet. Name an exercise on the card after a set, or in the workout summary.', 'hint')];
+  if (!exercises.length) return [node('p', 'No named exercises yet. Name an exercise on the card after a set, or in the workout summary.', 'hint'), backupBox()];
   const out = [];
   for (const ex of exercises) {
     const sets = await log.setsOfExercise(ex.id);
@@ -254,11 +266,59 @@ async function renderHistory() {
     out.push(box);
   }
   out.push(node('p', 'Estimated max: Epley\'s formula from the best set of 1–12 reps, a guide only.', 'hint'));
+  out.push(backupBox());
   return out;
 }
 
-async function download() {
-  const data = await log.exportProfile(profile.id);
-  const ts = new Date().toISOString().slice(0, 10);
-  downloadFile(JSON.stringify(data, null, 2), `training_log_${profile.name.replace(/\W+/g, '_')}_${ts}.json`, 'application/json');
+// ---- backup: the whole log (everyone on this device) to a file, and back ----
+
+function lastBackupText() {
+  let t = NaN;
+  try { t = Number(localStorage.getItem(BACKUP_KEY)); } catch { /* unknown */ }
+  if (!(t > 0)) return 'No backup saved from this device yet.';
+  const days = Math.floor((Date.now() - t) / 864e5);
+  return `Last backup saved ${days < 1 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`}.`;
+}
+
+function backupBox() {
+  const box = node('section', null, 'workout-exercise workout-backup');
+  box.append(node('h3', 'Backup'));
+  box.append(node('p', 'Your log is kept on this device only: clearing the browser\'s data deletes it. Save a backup file now and '
+    + 'then (keep it in Google Drive, for example), to get the log back or move it to a new phone. Loading a backup adds what '
+    + 'is missing; sets already here stay as they are.', 'hint'));
+  const row = node('div', null, 'workout-actions');
+  row.append(button('⬇ Save a backup', saveBackup, 'workout-backup-save'), button('⬆ Load a backup', chooseBackup, 'workout-restore'));
+  box.append(row, node('div', lastBackupText(), 'hint workout-backup-last'));
+  return box;
+}
+
+async function saveBackup() {
+  const data = await log.exportAll();
+  const day = new Date().toISOString().slice(0, 10);
+  downloadFile(JSON.stringify(data, null, 1), `pose_tracker_backup_${day}.json`, 'application/json');
+  try { localStorage.setItem(BACKUP_KEY, String(Date.now())); } catch { /* not remembered */ }
+  toast(`Backup saved: ${data.sets.length} sets of ${data.profiles.length} ${data.profiles.length === 1 ? 'person' : 'people'} (see your downloads)`, 'ok', 4000);
+  if (tab === 'history') render();
+}
+
+function chooseBackup() { el.file?.click(); }
+
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+async function restore(file) {
+  if (file.size > MAX_BACKUP_MB * 1024 * 1024) { toast(`That file is too large for a backup (over ${MAX_BACKUP_MB} MB)`, 'error', 5000); return; }
+  let data;
+  try { data = JSON.parse(await file.text()); } catch { toast('That file is not a Pose Tracker backup (not readable as one).', 'error', 5000); return; }
+  let r;
+  try { r = await log.restoreBackup(data); } catch (err) { toast(`The backup could not be loaded: ${err?.message ?? err}`, 'error', 6000); return; }
+  if (r.error) { toast(r.error, 'error', 5000); return; }
+  const a = r.added, kept = r.found.sets - a.sets;
+  const parts = [`${plural(a.sessions, 'workout')} and ${plural(a.sets, 'set')} added`];
+  if (a.profiles) parts.push(`${plural(a.profiles, 'person', 'people')}`);
+  if (kept > 0) parts.push(`${plural(kept, 'set')} already here`);
+  if (r.skipped > 0) parts.push(`${r.skipped} unreadable ${r.skipped === 1 ? 'entry' : 'entries'} left out`);
+  toast(`Backup loaded: ${parts.join(' · ')}`, 'ok', 6000);
+  window.dispatchEvent(new Event('traininglogchange'));   // who is training may have changed (the set card)
+  editing = null;
+  render();
 }

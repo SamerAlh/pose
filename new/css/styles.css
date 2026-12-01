@@ -792,8 +792,15 @@ canvas {
 
 .workout-actions {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
   margin: 4px 0 10px;
+}
+
+.workout-actions .hint,
+.workout-backup-last {
+  margin: 0;
 }
 
 /* the last rep's tempo, and the target tempo panel */
@@ -1319,4 +1326,105 @@ canvas {
   font-size: 11px;
   color: var(--muted);
   margin-top: 6px;
+}
+
+/* install as an app (js/appInstall.js): shown only when the browser offers it */
+#installBtn {
+  border-color: rgba(110, 231, 243, .5);
+  color: var(--brand);
+}
+
+/* ---- phone layout (portrait phones): the main buttons only, the video right below them, a big count ---- */
+#moreBtn {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  header {
+    padding: 6px var(--space-md) 0;
+  }
+
+  header h1 {
+    margin: 2px 0 0;
+    font-size: 16px;
+  }
+
+  #main {
+    margin-top: 6px;
+    padding: 0 8px 20px;
+  }
+
+  /* the buttons, the video right below them, then the setup checks and the status */
+  .controls {
+    order: -3;
+    gap: 8px;
+    padding: 10px;
+  }
+
+  .viewer {
+    order: -2;
+    margin-top: 8px;
+  }
+
+  #setupMsg {
+    order: -1;
+  }
+
+  /* the main buttons first and big enough to tap in a hurry; Start or Stop, never both; the rest with ⋯ More */
+  .controls .main-action {
+    order: -1;
+    min-height: 48px;
+    padding: 10px 14px;
+    font-size: 16px;
+  }
+
+  .wide-only {
+    display: none;
+  }
+
+  #startCameraBtn,
+  #stopBtn {
+    flex: 1 1 40%;
+  }
+
+  #startCameraBtn:disabled,
+  #stopBtn:disabled {
+    display: none;
+  }
+
+  #stopBtn {
+    background: linear-gradient(135deg, #ff8f8f, #ff6b6b);
+    color: #2a0000;
+    font-weight: 600;
+  }
+
+  #moreBtn {
+    display: inline-block;
+  }
+
+  .controls #installBtn {
+    flex: 1 1 100%;
+    min-height: 40px;
+    padding: 6px 12px;
+    font-size: 15px;
+  }
+
+  body:not(.more-open) .more {
+    display: none;
+  }
+
+  /* a count readable from where you train */
+  .rep-count {
+    font-size: clamp(64px, 22vw, 112px);
+  }
+
+  .rep-actions button {
+    min-width: 40px;
+    min-height: 36px;
+    font-size: 16px;
+  }
+
+  .analysis-modal {
+    padding: 12px;
+  }
 }

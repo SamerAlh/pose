@@ -54,6 +54,12 @@ export async function initWorkoutUI() {
   el.nameSave.addEventListener('click', () => nameExercise(el.name.value));
   el.name.addEventListener('keydown', (e) => { if (e.key === 'Enter') nameExercise(el.name.value); });
   el.profile.addEventListener('change', changeProfile);
+  // a backup was loaded (workoutView.js): new people, and maybe someone else training
+  window.addEventListener('traininglogchange', async () => {
+    profile = await log.currentProfile();
+    await fillProfiles();
+    paint();
+  });
   profile = await log.currentProfile();
   kept = await log.persistent();
   await fillProfiles();

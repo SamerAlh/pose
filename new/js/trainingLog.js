@@ -229,10 +229,99 @@ export function stepWeight(w, dir, unit) {
   return v > 0 ? { value: +v.toFixed(2), unit: u } : null;
 }
 
-/** Everything of a profile, for a download (a backup on the user's side). */
-export async function exportProfile(profileId) {
-  const [profile, exercises, sessions, sets] = await Promise.all([
-    get('profiles', profileId), exercisesOf(profileId), sessionsOf(profileId), setsOfProfile(profileId),
-  ]);
-  return { format: 'pose-tracker-training-log/1', exported: new Date().toISOString(), profile, exercises, sessions, sets };
+// ---- backups: a file on the user's side (a new phone, a cleared browser) ----
+
+const FORMAT = 'pose-tracker-training-log/';
+
+/** Everything on this device, every profile: a backup. (Format 1, read too, held one profile.) */
+export async function exportAll() {
+  const [profiles, exercises, sessions, sets] = await Promise.all([all('profiles'), all('exercises'), all('sessions'), all('sets')]);
+  const current = (await currentProfile()).id;   // who was training here: the one to continue with on another device
+  return { format: `${FORMAT}2`, exported: new Date().toISOString(), current, profiles, exercises, sessions, sets };
+}
+
+const isId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 100;
+const list = (v) => (Array.isArray(v) ? v : []);
+
+/**
+ * The records of a backup (a downloaded log: one profile, format 1, or the whole device, format 2), checked: a
+ * record without what it needs (its id, its person, its time and count) is left out and counted as skipped.
+ */
+export function readBackup(data) {
+  const format = typeof data?.format === 'string' && data.format.startsWith(FORMAT) ? parseInt(data.format.slice(FORMAT.length), 10) : NaN;
+  if (!(format >= 1)) return { error: 'This is not a Pose Tracker backup file.' };
+  if (format > 2) return { error: 'This backup was made by a newer version of the app: update the app first.' };
+  const people = list(format === 1 ? [data.profile] : data.profiles);
+  const profiles = people.filter((p) => p && isId(p.id) && typeof p.name === 'string')
+    .map((p) => ({ ...p, name: p.name.trim().slice(0, 80) || 'Someone', unit: p.unit === 'lb' ? 'lb' : 'kg', created: isNum(p.created) ? p.created : Date.now() }));
+  if (!profiles.length) return { error: 'This backup holds nobody\'s log.' };
+  const ids = new Set(profiles.map((p) => p.id));
+  const exercises = list(data.exercises).filter((e) => e && isId(e.id) && ids.has(e.profileId) && typeof e.name === 'string' && e.name.trim())
+    .map((e) => ({ ...e, name: e.name.trim().slice(0, 80), prints: list(e.prints) }));
+  const sessions = list(data.sessions).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isNum(s.start));
+  const sets = list(data.sets).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isId(s.sessionId) && isNum(s.time) && isNum(s.count) && s.count >= 0)
+    .map((s) => ({ ...s, missed: list(s.missed) }));
+  const given = people.length + list(data.exercises).length + list(data.sessions).length + list(data.sets).length;
+  return { profiles, exercises, sessions, sets, skipped: given - profiles.length - exercises.length - sessions.length - sets.length };
+}
+
+// add the records that are not on this device yet; one with the same id stays as it is here
+async function addMissing(store, records) {
+  const d = await open();
+  if (!d) {
+    const m = mem(store);
+    let added = 0;
+    for (const r of records) if (!m.has(r.id)) { m.set(r.id, copy(r)); added++; }
+    return added;
+  }
+  return new Promise((resolve, reject) => {
+    let added = 0;
+    const tx = d.transaction(store, 'readwrite'), s = tx.objectStore(store);
+    for (const r of records) {
+      const req = s.add(r);
+      req.onsuccess = () => { added++; };
+      req.onerror = (e) => { e.preventDefault(); e.stopPropagation(); };   // already here: kept as it is
+    }
+    tx.oncomplete = () => resolve(added);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+
+const hasData = async (profileId) => (await Promise.all(['exercises', 'sessions', 'sets'].map((s) => all(s, 'profileId', profileId)))).some((x) => x.length);
+
+// the backup's person to continue with: the one training when it was saved, else the one who trained last
+function backupsCurrent(b, data) {
+  if (b.profiles.some((p) => p.id === data.current)) return data.current;
+  let last = null;
+  for (const s of b.sets) if (!last || s.time > last.time) last = s;
+  return last?.profileId ?? b.profiles[0].id;
+}
+
+/**
+ * Load a backup into the log: what is not on this device yet is added, what is here stays as it is (loading the same
+ * file twice adds nothing). An empty profile of the same name as one in the backup (the "Me" a new device starts
+ * with) gives way to it. Whoever trains here next: the same person when they have a log here already, else the
+ * backup's person of the same name, else the backup's own current person.
+ */
+export async function restoreBackup(data) {
+  const b = readBackup(data);
+  if (b.error) return b;
+  const before = (await all('profiles')).sort((x, y) => x.created - y.created);
+  const hereId = before.some((p) => p.id === lsGet(PROFILE_KEY)) ? lsGet(PROFILE_KEY) : before[0]?.id;
+  const added = {};
+  for (const store of ['profiles', 'exercises', 'sessions', 'sets']) added[store] = await addMissing(store, b[store]);
+  let successor = null;
+  for (const p of before) {
+    const same = b.profiles.find((x) => x.id !== p.id && x.name.toLowerCase() === String(p.name).trim().toLowerCase());
+    if (!same || b.profiles.some((x) => x.id === p.id) || (await hasData(p.id))) continue;
+    await remove('profiles', p.id);
+    if (p.id === hereId) successor = same.id;
+  }
+  if (successor) chooseProfile(successor);
+  else if (!hereId || !(await hasData(hereId))) chooseProfile(backupsCurrent(b, data));
+  return {
+    added,
+    found: { profiles: b.profiles.length, exercises: b.exercises.length, sessions: b.sessions.length, sets: b.sets.length },
+    skipped: b.skipped,
+  };
 }

@@ -20,6 +20,26 @@ import { analyzeVideoFrames } from './videoAnalysis.js';
 import { initRepCounterUI, resetReps, showRepCounter, finishReps } from './repCounterUI.js';
 import { initWorkoutUI, setsSavedSince } from './workoutUI.js';
 import { initWorkoutView, openWorkout } from './workoutView.js';
+import { keepScreenOn } from './wakeLock.js';
+import { initAppInstall, keepLoaded } from './appInstall.js';
+
+// ---------------------- phone layout ----------------------
+// On a phone only the main buttons show; ⋯ More shows the others (the .more elements, styles.css). When the camera
+// starts, the other buttons fold away and the video scrolls to the top of the screen.
+const PHONE = window.matchMedia('(max-width: 700px)');
+
+function showMore(open) {
+  document.body.classList.toggle('more-open', open);
+  const btn = document.getElementById('moreBtn');
+  if (!btn) return;
+  btn.setAttribute('aria-expanded', String(open));
+  btn.textContent = open ? '▴ Less' : '⋯ More';
+}
+
+function showStage() {
+  showMore(false);
+  if (PHONE.matches) store.els.canvas?.closest('.stage')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
 
 // ---------------------- bind DOM ----------------------
 function bindEls() {
@@ -79,6 +99,8 @@ function bindEls() {
     hrMeterFill: byId('hrMeterFill'),
     toggleHRBtn: byId('toggleHRBtn'),
   });
+
+  byId('moreBtn')?.addEventListener('click', () => showMore(!document.body.classList.contains('more-open')));
 
   // Click canvas to pause/play uploaded video
   if (store.els.canvas && store.els.video) {
@@ -181,6 +203,7 @@ async function startCameraFlow() {
     // Initialize detector with selected model
     const selectedModel = store.els.modelSelect?.value || 'movenet-lightning';
     await initPoseDetector(selectedModel);
+    keepLoaded();   // the pose model, kept for offline use
 
     store.isCamera = true;
     await startCamera(store.els.cameraSelect?.value || null);
@@ -199,6 +222,12 @@ async function startCameraFlow() {
 
     if (store.els.statusMsg) store.els.statusMsg.textContent = "Camera running";
     toast('Camera started');
+    showStage();
+    // the screen stays on during the workout (said in the status line when the phone agrees)
+    keepScreenOn(true).then((on) => {
+      const s = store.els.statusMsg;
+      if (on && store.isRunning && s?.textContent === 'Camera running') s.textContent = 'Camera running · screen stays on';
+    });
   } catch (err) {
     toast('Camera error: ' + err.message, 'error');
   }
@@ -206,6 +235,7 @@ async function startCameraFlow() {
 
 function stopAll() {
   store.videoAnalysis?.cancel();
+  keepScreenOn(false);
   store.isRunning = false;
   if (store.rafId) cancelAnimationFrame(store.rafId);
   store.rafId = null;
@@ -369,6 +399,8 @@ function wireEvents() {
       E.stopBtn.disabled = false;
 
       toast('Video loaded');
+      showStage();
+      keepScreenOn(true);
     } catch (err) {
       toast('Video error: ' + err.message, 'error');
     }
@@ -393,6 +425,7 @@ function wireEvents() {
       await initPoseDetector(E.modelSelect?.value || 'movenet-lightning', { smoothing: false });
       store.isCamera = false;
       busy(true);
+      keepScreenOn(true);   // the analysis pauses when the phone turns its screen off
       resetReps();
       showRepCounter(true);
       const { rows, cancelled } = await analyzeVideoFrames(file, {
@@ -412,6 +445,7 @@ function wireEvents() {
       try { await store.detector?.dispose(); } catch { }
       store.detector = null;
       busy(false);
+      keepScreenOn(false);
     }
   });
 
@@ -423,6 +457,7 @@ function wireEvents() {
     await startCamera(e.target.value);
     showRepCounter(true);
     if (!store.isRunning) { store.isRunning = true; requestAnimationFrame(detectPoseLoop); }
+    keepScreenOn(true);
     toast('Camera switched');
   });
 
@@ -456,6 +491,7 @@ function wireEvents() {
       showRepCounter(true);
 
       if (!store.isRunning) { store.isRunning = true; requestAnimationFrame(detectPoseLoop); }
+      keepScreenOn(true);
 
       toast('Live match started');
     } catch (err) {
@@ -480,6 +516,7 @@ function gpuName() {
 // ---------------------- bootstrap ----------------------
 (async function bootstrap() {
   bindEls();
+  initAppInstall();
   initRepCounterUI();
   initWorkoutUI();
   initWorkoutView();

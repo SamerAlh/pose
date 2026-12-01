@@ -8,26 +8,30 @@
     content="Real-time pose tracking and analysis with GPU-accelerated AI. Camera-based motion capture, angle measurement, and biomechanical analysis." />
   <meta name="keywords" content="pose estimation, motion tracking, angle analysis, biomechanics, AI, computer vision" />
   <title>Pose Tracker – Performance & Analysis</title>
-  <link rel="icon" href="data:,">
+  <!-- installable app (manifest), its icons and colour; offline use: sw.js -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="theme-color" content="#0b1220">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
 
-
-  <!-- Fonts -->
+  <!-- Fonts (crossorigin: kept for offline use) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" crossorigin="anonymous">
 
   <link rel="stylesheet" href="./css/styles.css">
 </head>
 
 <body>
   <header>
-    <h1>Pose Tracking (GPU Accelerated)</h1>
+    <h1>Pose Tracker</h1>
   </header>
 
   <div id="main">
+    <!-- On a phone only the main buttons show (Start or Stop, Workout, More); "more" ones appear with ⋯ More -->
     <div class="controls">
       <!-- Model selector -->
-      <select id="modelSelect" title="Pose Model" aria-label="Pose Model">
+      <select id="modelSelect" class="more" title="Pose Model" aria-label="Pose Model">
         <option value="blazepose-heavy">BlazePose Heavy (33 pts, highest accuracy)</option>
         <option value="blazepose-lite">BlazePose Lite (33 pts, faster)</option>
         <option value="movenet-lightning" selected>MoveNet Lightning (17 pts, fastest)</option>
@@ -35,44 +39,49 @@
       </select>
 
       <!-- Plane mode -->
-      <select id="planeModeSelect" title="Plane Mode" aria-label="Plane Mode">
+      <select id="planeModeSelect" class="more" title="Plane Mode" aria-label="Plane Mode">
         <option value="side" selected>Plane: Side (Sagittal)</option>
         <option value="front">Plane: Front (Frontal)</option>
         <option value="auto">Plane: Auto</option>
       </select>
 
-      <button id="togglePlane3DBtn" aria-pressed="false">Use Model 3D: Off</button>
-      <button id="calibrateBtn"
+      <button id="togglePlane3DBtn" class="more" aria-pressed="false">Use Model 3D: Off</button>
+      <button id="calibrateBtn" class="more"
         title="Stand facing the camera, arms relaxed, legs straight, for about 2 s: measures your own proportions, so a turned view can be corrected exactly">📏 Calibrate</button>
-      <button id="toggleHRBtn" aria-pressed="false" title="Heart rate from face colour (experimental)">❤️ HR: Off</button>
+      <button id="toggleHRBtn" class="more" aria-pressed="false" title="Heart rate from face colour (experimental)">❤️ HR: Off</button>
 
       <!-- Camera & actions -->
-      <select id="cameraSelect" title="Camera" aria-label="Camera"></select>
-      <button id="startCameraBtn">📷 Start Camera</button>
-      <button id="stopBtn" disabled>Stop</button>
-      <button id="toggleAnglesBtn" aria-pressed="false">👁️ Show Angles</button>
+      <select id="cameraSelect" class="more" title="Camera" aria-label="Camera"></select>
+      <button id="startCameraBtn" class="main-action">📷 Start<span class="wide-only"> Camera</span></button>
+      <button id="stopBtn" class="main-action" disabled>Stop</button>
+      <button id="toggleAnglesBtn" class="more" aria-pressed="false">👁️ Show Angles</button>
 
-      <label for="videoFile" id="videoFileLabel">📁 Load Video</label>
+      <label for="videoFile" id="videoFileLabel" class="more">📁 Load Video</label>
       <input type="file" id="videoFile" accept="video/*" />
 
       <!-- Every frame of a video file with its exact time (slower than real time) -->
-      <label for="analyzeVideoFile" id="analyzeVideoLabel" class="action-label"
+      <label for="analyzeVideoFile" id="analyzeVideoLabel" class="action-label more"
         title="Runs the pose model on every frame with its exact time; slower than real time">🎞️ Analyze Video (all frames)</label>
       <input type="file" id="analyzeVideoFile" accept="video/*" />
 
       <!-- NEW: Toggles for Recording and Learning -->
-      <button id="recordBtn">🔴 Start Rec</button>
-      <button id="learnBtn">📘 Start Learning</button>
+      <button id="recordBtn" class="more">🔴 Start Rec</button>
+      <button id="learnBtn" class="more">📘 Start Learning</button>
 
       <!-- Existing Live Match -->
-      <button id="liveMatchBtn">🎥 Live match</button>
+      <button id="liveMatchBtn" class="more">🎥 Live match</button>
 
       <!-- NEW: CSV Import for Analysis -->
-      <label for="csvImport" id="csvImportLabel" class="action-label">📈 Analysis Import</label>
+      <label for="csvImport" id="csvImportLabel" class="action-label more">📈 Analysis Import</label>
       <input type="file" id="csvImport" accept=".csv" />
 
       <!-- the training log: this workout, history (js/workoutView.js) -->
-      <button id="workoutBtn" type="button" title="This workout and the history of each exercise (kept on this device)">📋 Workout</button>
+      <button id="workoutBtn" type="button" class="main-action" title="This workout and the history of each exercise (kept on this device)">📋 Workout</button>
+      <!-- phone only: shows or hides the other buttons -->
+      <button id="moreBtn" type="button" class="main-action" aria-expanded="false" title="More buttons and settings">⋯ More</button>
+      <!-- shown when the browser can install the app (js/appInstall.js) -->
+      <button id="installBtn" type="button" class="main-action" hidden
+        title="An icon on the home screen, its own full window, and it works without internet once used online">📲 Install as an app</button>
 
       <!-- Cloud Files -->
       <button id="toggleFilesBtn" style="display:none">📂 My Cloud Files</button>
@@ -86,7 +95,7 @@
     </div>
 
     <div id="statusMsg" role="status"></div>
-    <div id="perfMsg" title="Detection rate, model time per frame, display rate and the GPU in use"></div>
+    <div id="perfMsg" class="more" title="Detection rate, model time per frame, display rate and the GPU in use"></div>
     <div id="setupMsg" aria-live="polite"
       title="Camera setup, from the last second: does the camera see the selected plane, the whole body, large enough, with clear keypoints?"></div>
 
@@ -274,26 +283,27 @@
           <button id="workoutUnit" type="button" title="Show weights in kg or lb">kg</button>
           <button id="workoutTabNow" type="button" aria-pressed="true">Workout</button>
           <button id="workoutTabHistory" type="button" aria-pressed="false">History</button>
-          <button id="workoutDownload" type="button" title="Download your whole log (a JSON file)">⬇ Log</button>
           <button id="workoutClose" type="button">Close</button>
         </div>
       </div>
       <div id="workoutBody"></div>
+      <!-- a backup file to load (History → Backup) -->
+      <input type="file" id="workoutRestoreFile" hidden />
     </div>
   </div>
 
   <footer></footer>
 
-  <!-- Libraries -->
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.2.0/dist/tf.min.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.0.0"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5/pose.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <!-- Libraries (crossorigin: the offline worker can check and keep them) -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.2.0/dist/tf.min.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.0.0" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/pose@0.5/pose.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" crossorigin="anonymous"></script>
 
   <!-- Chart.js & Zoom Plugin for Cool Graphs -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8" crossorigin="anonymous"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1" crossorigin="anonymous"></script>
 
   <script type="module" src="./js/main.js"></script>
 

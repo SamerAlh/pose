@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Pose Tracker: a squat seen from the side, inside a rep ring -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17325c"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="256" r="186" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="22"/>
+  <path d="M256 70 A186 186 0 1 1 70 256" fill="none" stroke="#a3e635" stroke-width="22" stroke-linecap="round"/>
+  <g fill="none" stroke="#6ee7f3" stroke-width="26" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M226 196 L198 292 L292 300 L272 384"/>
+    <path d="M224 214 L318 236"/>
+  </g>
+  <circle cx="240" cy="152" r="30" fill="#6ee7f3"/>
+</svg>
