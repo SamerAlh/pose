@@ -137,3 +137,37 @@ export function suggestions(now, before, unit) {
   }
   return out.slice(0, 2);
 }
+
+/** An exercise's sets grouped into its workouts (by session), oldest first: [[set, …], …]. */
+export function workoutsOf(sets) {
+  const by = new Map();
+  for (const s of [...sets].sort((a, b) => a.time - b.time)) {
+    if (!by.has(s.sessionId)) by.set(s.sessionId, []);
+    by.get(s.sessionId).push(s);
+  }
+  return [...by.values()];
+}
+
+/**
+ * The target for an exercise's next workout, from its last one (a summary; `hard`: a set of it was marked hard):
+ * { sets, reps, kg, why }. Small steps, one thing at a time: first every rep in full, then every set at the best
+ * set's reps, then one step more weight (or one rep more without weight). A plain rule that can be explained.
+ */
+export function nextTarget(last, unit, hard = false) {
+  if (!last || !last.sets) return null;
+  const goal = Math.max(...last.repsAtTop), kg = last.topKg, attempts = last.reps + last.missed;
+  const step = unit === 'lb' ? STEP.lb * KG_PER_LB : STEP.kg;
+  const base = { sets: last.sets, reps: goal, kg };
+  if (last.missed >= 2 && last.missed / attempts >= 0.2) return { ...base, why: 'every rep in full first' };
+  if (Math.min(...last.counts) < goal || last.repsAtTop.length < last.sets) {
+    return { ...base, why: last.sets > 1 ? `finish all ${last.sets} sets` : 'same again' };
+  }
+  if (hard) return { ...base, why: 'it felt hard: same again' };
+  if (kg > 0) return { ...base, kg: kg + step, why: `every set done: ${kgText(step, unit)} more` };
+  return { ...base, reps: goal + 1, why: 'every set done: one more rep' };
+}
+
+/** "3 × 10 · 45 kg" */
+export function targetText(t, unit) {
+  return `${t.sets} × ${t.reps}${t.kg > 0 ? ` · ${kgText(t.kg, unit)}` : ''}`;
+}

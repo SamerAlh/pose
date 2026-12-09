@@ -1,15 +1,19 @@
 // js/repCounterUI.js
-// The live rep count over the video: the exercise being counted (its number and the body parts that move), the reps
-// of its current set in large type, the set number, the last rep's duration and range, its tempo (each phase in
-// seconds: "down 2.1 · hold 0.4 · up 1.2 s"), earlier sets and exercises, and, for a movement that did not count, why
-// ("Go lower", "Lower your arms fully", "Keep your back straight"). With a target tempo set (⏱), a rep that rushes a
-// phase or cuts a pause short still counts, and gets a tip ("Slower on the way down").
-// Counts, tips and new exercises can be spoken. Fed by the detection loop (pose.js) and the frame-by-frame video
-// analysis (videoAnalysis.js).
+// The training panel under the video. The exercise (its name once the log knows it, else its number and the body
+// parts that move) and the set are shown over the video; under it the reps of the set in a ring that fills towards
+// the target, what the coach says ("3 to go", "Go lower", "Set 2 done", the rest time), and the last rep in three
+// numbers: its pace against the set's average, its range against the first reps, its tempo (down and up).
+// A movement that did not count says why ("Go lower · knee 70°, aim 95°"); a counted rep that is getting shallower
+// than the first reps gets a tip; with a target tempo set, a rep that rushes a phase still counts and gets a tip.
+// Details: a plot of the set, each rep's range against the first reps (the line a rep must reach is drawn) and its
+// time against the average. Counts, names, tips and the set's result can be spoken (liveCoach.js has the words).
+// Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js).
 
 import { createRepCounter } from './repCounter.js';
-import { noteSetDone, noteWorkoutRep, resetWorkoutRun } from './workoutUI.js';
+import { noteSetDone, noteWorkoutRep, resetWorkoutRun, identifyExercise } from './workoutUI.js';
 import { angleConfidence } from './angles.js';
+import * as log from './trainingLog.js';
+import { exerciseContext, repLine, setLine, startLine } from './liveCoach.js';
 import {
   loadTarget, saveTarget, targetText, movementDirection, usualDirection, phaseWords, asTempo, tempoFault, tempoCue,
   formatTiming, TEMPO_PARTS,
@@ -21,13 +25,17 @@ const JOINT = {
   KL: 'left knee', KR: 'right knee', TL: 'trunk', TR: 'trunk',
 };
 const PART = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
-const NOTE_SHOWN = 4;   // s a "not counted" or tempo note stays up
+const NOTE_SHOWN = 4;   // s a "not counted" note, a tip or a tempo note stays up
 const VOICE_KEY = 'poseTracker.repVoice';
+const RING = 2 * Math.PI * 52;   // the ring's circumference (r = 52 in its viewBox)
 const POSE_PARTS = new Set(['nose', 'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow', 'left_wrist',
   'right_wrist', 'left_hip', 'right_hip', 'left_knee', 'right_knee', 'left_ankle', 'right_ankle']);
-let el = null, shownKey = '', voice = false, target = loadTarget();
+let el = null, shownKey = '', plotKey = '', voice = false, target = loadTarget();
 // recent poses (which way a movement goes), each exercise's last directions, the last rep's tempo and tempo tip
 let poses = [], dirs = new Map(), tempo = null, tempoNote = null;
+// what the log knows of each exercise of this run (counter number → { entry, ctx }), the coach's last words, the
+// last finished set (for the rest time), the last set's plot (kept through the rest), a tip on a counted rep
+let known = new Map(), words = null, rested = null, lastTrack = null, tip = null;
 
 export function initRepCounterUI() {
   const byId = (id) => document.getElementById(id);
@@ -35,6 +43,10 @@ export function initRepCounterUI() {
     box: byId('repCounter'), exercise: byId('repExercise'), count: byId('repCount'), label: byId('repLabel'),
     detail: byId('repDetail'), tempo: byId('repTempo'), sets: byId('repSets'), miss: byId('repMiss'),
     voice: byId('repVoiceBtn'), reset: byId('repResetBtn'), tempoBtn: byId('repTempoBtn'), panel: byId('repTempoPanel'),
+    tempoText: byId('repTempoText'), arc: byId('repArc'), of: byId('repOf'), line: byId('coachLine'), sub: byId('coachSub'),
+    pace: byId('statPace'), paceD: byId('statPaceD'), rangeK: byId('statRangeK'), range: byId('statRange'), rangeD: byId('statRangeD'),
+    tempoK: byId('statTempoK'), tempoV: byId('statTempo'), tempoD: byId('statTempoD'),
+    plot: byId('repPlot'), plotTitle: byId('repPlotTitle'), plotNote: byId('repPlotNote'),
     save: byId('tempoSave'), off: byId('tempoOff'), inputs: Object.fromEntries(TEMPO_PARTS.map((k) => [k, byId(`tempo_${k}`)])),
   };
   if (!el.box) { el = null; return; }
@@ -44,7 +56,7 @@ export function initRepCounterUI() {
   el.voice.addEventListener('click', () => {
     voice = !voice;
     try { localStorage.setItem(VOICE_KEY, voice ? '1' : '0'); } catch { /* this session only */ }
-    if (voice) speak('Counting out loud'); else speechSynthesis.cancel();
+    if (voice) speak('Voice on'); else speechSynthesis.cancel();
     paintVoice();
   });
   el.reset.addEventListener('click', resetReps);
@@ -60,6 +72,9 @@ export function initRepCounterUI() {
     });
     el.off.addEventListener('click', () => setTarget(null));
   }
+  // an exercise was named or confirmed on the set card, a set was saved, someone else trains: look it up again
+  window.addEventListener('exercisenamed', (e) => refresh(e.detail?.n));
+  window.addEventListener('traininglogchange', () => { known = new Map(); shownKey = ''; });
   paintVoice();
   paintTarget();
   renderRepCounter();
@@ -76,25 +91,30 @@ function setTarget(t) {
 }
 
 function paintVoice() {
-  el.voice.textContent = voice ? '🔊' : '🔈';
+  el.voice.querySelector('use')?.setAttribute('href', voice ? '#i-voice' : '#i-mute');
   el.voice.setAttribute('aria-pressed', String(voice));
-  el.voice.title = voice ? 'Counts and tips are spoken: click for silence' : 'Speak counts and tips out loud';
+  const text = voice ? 'Counts, names and tips are spoken: tap for silence' : 'Speak counts, names and tips out loud';
+  el.voice.title = text;
+  el.voice.setAttribute('aria-label', text);
 }
 
 function paintTarget() {
   if (!el?.tempoBtn) return;
-  el.tempoBtn.textContent = target ? `⏱ ${targetText(target)}` : '⏱';
+  if (el.tempoText) el.tempoText.textContent = target ? targetText(target) : '';
   el.tempoBtn.setAttribute('aria-pressed', String(!!target));
-  el.tempoBtn.title = target
-    ? `Target tempo ${targetText(target)} (s down, bottom, up, top): click to change`
+  const text = target
+    ? `Target tempo ${targetText(target)} (s down, bottom, up, top): tap to change`
     : 'Set a target tempo (seconds down, at the bottom, up, at the top)';
+  el.tempoBtn.title = text;
+  el.tempoBtn.setAttribute('aria-label', text);
 }
 
 function speak(text) {
   try {
     speechSynthesis.cancel();   // a count never waits behind an older one
     const u = new SpeechSynthesisUtterance(text);
-    u.rate = 1.15;
+    u.lang = 'en-US';           // the words are English, whatever the phone's language
+    u.rate = 1.1;
     speechSynthesis.speak(u);
   } catch { /* no speech available */ }
 }
@@ -125,12 +145,43 @@ export function noteRepFrame(t, angles, pose) {
   if (ev) handleEvent(ev);
 }
 
-function handleEvent(ev) {
+// What the log knows of the counter's exercise n: looked up once, from the fingerprint of its first reps.
+async function know(n) {
+  if (known.has(n)) return known.get(n);
+  const s = counter.state();
+  if (s.exercise !== n || !s.fp) return null;
+  const slot = { entry: null, ctx: null };
+  known.set(n, slot);
+  try {
+    slot.entry = await identifyExercise(n, s.fp, usualDirection(dirs.get(n) ?? []), s.label);
+    if (slot.entry.exerciseId) slot.ctx = await exerciseContext(slot.entry.exerciseId, await log.currentProfile());
+  } catch (err) { console.error('live coach', err); }
+  shownKey = '';
+  return slot;
+}
+
+// after a name was given or a set saved: the exercise's context again
+async function refresh(n) {
+  if (n == null) return;
+  known.delete(n);
+  const slot = await know(n);
+  if (slot && rested?.exercise === n && words?.set) words = { ...setLine(slot.ctx, rested), set: true };
+  shownKey = '';
+  renderRepCounter();
+}
+
+const nameOf = (slot) => (slot?.entry?.name ? `${slot.entry.name}${slot.entry.ask ? '?' : ''}` : '');
+
+async function handleEvent(ev) {
   if (ev.kind === 'tempo') { noteTempo(ev); return; }
   if (ev.kind === 'set') {
-    // the set card (saved on this device; camera only)
-    if (voice) speak(`Set ${ev.set} done. ${ev.count} reps.`);
-    noteSetDone(ev, usualDirection(dirs.get(ev.exercise) ?? []));
+    // the set card (saved on this device; camera only), then what the coach says of the set
+    rested = { exercise: ev.exercise, setNo: ev.set, count: ev.count, t: ev.end };
+    const slot = known.get(ev.exercise);
+    words = { ...setLine(slot?.ctx ?? null, rested), set: true };
+    if (voice) speak(words.say);
+    await noteSetDone(ev, usualDirection(dirs.get(ev.exercise) ?? []));
+    await refresh(ev.exercise);   // today's sets now include this one; a name may have been found from the whole set
     return;
   }
   if (ev.kind === 'miss') {
@@ -139,11 +190,19 @@ function handleEvent(ev) {
     return;
   }
   noteWorkoutRep(ev);
-  if (voice) {
-    const n = String(counter.state().count);
-    speak(ev.newExercise ? `New exercise. ${n}` : ev.backTo ? `Exercise ${ev.exercise} again. ${n}` : n);
-  }
   flash('bump');
+  rested = null;
+  tip = ev.tip ? { t: ev.t, cue: ev.tip, vs: ev.vs } : null;
+  const first = !known.has(ev.exercise), slot = await know(ev.exercise);
+  const n = counter.state().count;
+  words = repLine(slot?.ctx ?? null, { count: n, setNo: ev.set });
+  shownKey = '';
+  if (!voice) return;
+  // the exercise by its name when it starts (or comes back), the count, then the tip or the coach's words
+  const name = slot?.entry?.name && !slot.entry.ask ? slot.entry.name : '';
+  const lead = first || ev.newExercise || ev.backTo ? (name ? `${name}. ` : ev.newExercise ? 'New exercise. ' : ev.backTo ? `Exercise ${ev.exercise} again. ` : '') : '';
+  const after = ev.tip ?? words.say;
+  speak(`${lead}${n}${after ? `. ${after}` : ''}`);
 }
 
 /** The end of a session (camera stopped): the set under way is closed (and saved when long enough). */
@@ -159,86 +218,205 @@ function noteTempo(ev) {
   list.push(movementDirection(poseAt(ev.timing.t0), poseAt(ev.timing.t1)));
   if (list.length > 5) list.shift();
   dirs.set(ev.exercise, list);
-  const dir = usualDirection(list), words = phaseWords(dir);
+  const dir = usualDirection(list), w = phaseWords(dir);
   const fault = tempoFault(asTempo(ev.timing, dir), target);
-  tempo = { exercise: ev.exercise, set: ev.set, n: ev.n, text: formatTiming(ev.timing, words), ok: target ? !fault : null };
+  tempo = {
+    exercise: ev.exercise, set: ev.set, n: ev.n, text: formatTiming(ev.timing, w), ok: target ? !fault : null,
+    out: ev.timing.out, back: ev.timing.back, words: w,
+  };
   if (fault) {
     const cue = tempoCue(fault, dir);
-    tempoNote = { t: ev.timing.t3, text: `⏱ ${cue} · ${fault.value.toFixed(1)} s, aim ${fault.target} s` };
+    tempoNote = { t: ev.timing.t3, cue, text: `${fault.value.toFixed(1)} s, aim ${fault.target} s` };
     if (voice) speak(cue);
   }
+  shownKey = '';
 }
 
 const deg = (v) => (Number.isFinite(v) ? `${Math.round(v)}°` : '–');
+const secs = (v) => (Number.isFinite(v) ? `${v.toFixed(1)} s` : '–');
+const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
-// "Go lower · knee 70°, aim 95°"
+// "knee 70°, aim 95°"
 function missText(m) {
   const part = PART[m.joint] ?? '';
-  if (m.fault === 'still') return `${m.cue} · ${part} moved ${deg(Math.abs(m.value))}`;
-  const aim = m.fault === 'return' ? 'start' : m.fault === 'back' ? 'usual' : 'aim';
-  return `${m.cue} · ${part} ${deg(m.value)}, ${aim} ${deg(m.target)}`;
+  if (m.fault === 'still') return `${part} moved ${deg(Math.abs(m.value))}`;
+  const aim = m.fault === 'return' ? 'start' : m.fault === 'back' ? 'usual' : m.drift ? 'first reps' : 'aim';
+  return `${part} ${deg(m.value)}, ${aim} ${deg(m.target)}`;
 }
 
 /** Shows the counter's state (cheap when nothing changed: call it at the display rate). */
 export function renderRepCounter() {
   if (!el) return;
   const s = counter.state(), active = s.count > 0, done = s.done.length;
-  let count = s.count, label = `${s.count === 1 ? 'rep' : 'reps'} · set ${s.set}`, detail = '';
-  if (active) {
-    // alternating sides: each side's own count too
-    if (s.bySide.left >= 2 && s.bySide.right >= 2) label += ` · left ${s.bySide.left}, right ${s.bySide.right}`;
-    const r = s.last, parts = [];
-    if (Number.isFinite(r.duration)) parts.push(`${r.duration.toFixed(1)} s`);
-    if (r.key) parts.push(`${JOINT[r.key] ?? r.key} ${deg(r.from)} → ${deg(r.to)}`);
-    detail = parts.join(' · ');
-  } else if (done) {
-    count = s.done[done - 1];   // the set just finished stays up until the next one starts
-    label = `reps · set ${done} done`;
-  } else if (s.pending && !s.exercise) {
-    label = 'first rep seen · counting from the 2nd';
-  } else {
-    label = 'reps · ready';
+  const slot = known.get(s.exercise), ctx = slot?.ctx ?? null, goal = ctx?.target?.reps ?? 0;
+  if (s.track?.reps.length) lastTrack = { ...s.track, exercise: s.exercise, name: nameOf(slot) };
+  const count = active ? s.count : done ? s.done[done - 1] : 0;   // the set just finished stays up until the next one starts
+  let label = '';
+  if (s.exercise) {
+    label = `Set ${active ? s.set : Math.max(1, done)}${ctx?.target ? ` of ${Math.max(ctx.target.sets, active ? s.set : done)}` : ''}`;
+    if (active && s.bySide.left >= 2 && s.bySide.right >= 2) label += ` · left ${s.bySide.left}, right ${s.bySide.right}`;
+    if (!active && done) label += ' done';
   }
-  const exercise = s.exercise ? `Exercise ${s.exercise}${s.label ? ` · ${s.label}` : ''}` : '';
-  const earlier = active ? s.done : s.done.slice(0, -1);
-  const lines = [];
-  if (earlier.length) lines.push(`Earlier sets: ${earlier.join(' · ')}`);
-  for (const e of s.others) lines.push(`Exercise ${e.n} (${e.label}): ${e.total}`);
-  // the last rep's tempo, while its exercise's set is on (or just finished)
-  const tempoLine = tempo && tempo.exercise === s.exercise && (active || done)
-    ? `⏱ #${tempo.n} ${tempo.text}${tempo.ok === true ? ' ✓' : ''}` : '';
-  // the newest note: a movement that did not count, or a rep off the target tempo
-  const missNote = s.miss && s.t - s.miss.t < NOTE_SHOWN && (!s.last || s.miss.t > s.last.t) ? { t: s.miss.t, text: `✗ Not counted: ${missText(s.miss)}` } : null;
+  const exercise = s.exercise ? (nameOf(slot) || `Exercise ${s.exercise}${s.label ? ` · ${s.label}` : ''}`) : '';
+  // what the coach says: a movement that did not count, a tip on a counted rep, a tempo tip, else the set's progress
+  const missed = s.miss && s.t - s.miss.t < NOTE_SHOWN && (!s.last || s.miss.t > s.last.t) ? s.miss : null;
+  const tipNow = tip && s.t - tip.t < NOTE_SHOWN ? tip : null;
   const tNote = tempoNote && s.t - tempoNote.t < NOTE_SHOWN ? tempoNote : null;
-  const note = missNote && (!tNote || missNote.t >= tNote.t) ? missNote.text : tNote?.text ?? '';
-  const key = [exercise, count, label, detail, tempoLine, lines.join('|'), note, active].join('|');
-  if (key === shownKey) return;
-  shownKey = key;
-  el.exercise.textContent = exercise;
-  el.count.textContent = String(count);
-  el.label.textContent = label;
-  el.detail.textContent = detail;
-  if (el.tempo) {
-    el.tempo.textContent = tempoLine;
-    el.tempo.classList.toggle('ok', tempo?.ok === true);
+  let main = '', sub = '', note = '', tone = '';
+  if (missed) {
+    main = missed.cue; sub = `Not counted · ${missText(missed)}`; note = `Not counted: ${missed.cue}`; tone = 'bad';
+  } else if (tipNow) {
+    main = tipNow.cue; tone = 'warn';
+    sub = `Counted, but less than your first reps: ${PART[tipNow.vs.joint]} ${deg(tipNow.vs.far)}, first ${deg(tipNow.vs.first.far)}`;
+  } else if (tNote) {
+    main = tNote.cue; sub = tNote.text; tone = 'warn';
+  } else if (active) {
+    ({ main, sub } = words && !words.set ? words : repLine(ctx, { count: s.count, setNo: s.set }));
+    if (s.count <= 3 && ctx) sub = startLine(ctx) || sub;
+    // a common exercise the app thinks it sees: confirmed on the card, then followed
+    if (!ctx && slot?.entry?.ask && slot.entry.name) sub = `Looks like: ${slot.entry.name.toLowerCase()}. Confirm it on the card after the set.`;
+  } else if (done && rested && words?.set) {
+    main = `Rest ${clock(Math.max(0, s.t - rested.t))}`; sub = words.sub;
+  } else if (s.pending && !s.exercise) {
+    main = 'First rep seen'; sub = 'The count starts with the second one alike.';
+  } else {
+    main = 'Ready'; sub = 'Start moving: two reps alike start the count.';
   }
-  el.sets.textContent = lines.join(' · ');
-  el.miss.textContent = note;
-  el.box.classList.toggle('idle', !active);
+  // the last rep in numbers: pace against the set's average, range against the first reps, tempo
+  const tr = lastTrack?.exercise === s.exercise ? lastTrack : null, reps = tr?.reps ?? [], last = reps[reps.length - 1];
+  const durs = reps.map((r) => r.duration).filter(Number.isFinite), avg = mean(durs);
+  const tOk = tempo && tempo.exercise === s.exercise && (active || done) ? tempo : null;
+  const key = [exercise, count, goal, label, main, sub, tone, active, last?.far, last?.duration, avg, tOk?.n, tOk?.ok, s.done.join(), s.others.length].join('|');
+  if (key !== shownKey) {
+    shownKey = key;
+    el.exercise.textContent = exercise;
+    el.label.textContent = label || 'Ready';
+    el.count.textContent = String(count);
+    el.of.textContent = goal ? `of ${goal}` : count === 1 ? 'rep' : 'reps';
+    el.arc.style.strokeDasharray = `${RING * Math.min(1, goal ? count / goal : 0)} ${RING}`;
+    el.box.classList.toggle('reached', goal > 0 && count >= goal);
+    el.line.textContent = main;
+    el.line.dataset.tone = tone;
+    el.sub.textContent = sub;
+    el.miss.textContent = note;
+    el.pace.textContent = secs(last?.duration);
+    el.paceD.textContent = durs.length >= 2 ? `average ${avg.toFixed(1)} s` : 'per rep';
+    el.rangeK.textContent = tr ? cap(PART[tr.joint]) : 'Range';
+    el.range.textContent = deg(last?.far);
+    el.rangeD.textContent = tr ? `first reps ${deg(tr.first.far)}` : '';
+    el.rangeD.classList.toggle('warn', last?.ratio < (tr?.warn ?? 0));
+    el.tempoK.textContent = tOk ? `${cap(tOk.words.out)} / ${tOk.words.back}` : 'Tempo';
+    el.tempoV.textContent = tOk ? `${tOk.out.toFixed(1)} / ${tOk.back.toFixed(1)}` : '–';
+    el.tempoD.textContent = tOk ? (tOk.ok === true ? 'on target' : tOk.ok === false ? 'off target' : 'seconds') : '';
+    const earlier = active ? s.done : s.done.slice(0, -1), lines = [];
+    if (earlier.length) lines.push(`Earlier sets: ${earlier.join(' · ')}`);
+    for (const e of s.others) lines.push(`${nameOf(known.get(e.n)) || `Exercise ${e.n} (${e.label})`}: ${e.total}`);
+    el.sets.textContent = lines.join(' · ');
+    const r = s.last, parts = [];
+    if (active && r) {
+      if (Number.isFinite(r.duration)) parts.push(`${r.duration.toFixed(1)} s`);
+      if (r.key) parts.push(`${JOINT[r.key] ?? r.key} ${deg(r.from)} → ${deg(r.to)}`);
+    }
+    el.detail.textContent = parts.length ? `Last rep: ${parts.join(' · ')}` : '';
+    if (el.tempo) {
+      el.tempo.textContent = tOk ? `Rep ${tOk.n}: ${tOk.text}` : '';
+      el.tempo.classList.toggle('ok', tOk?.ok === true);
+    }
+    el.box.classList.toggle('idle', !active);
+  }
+  drawPlot(tr);
 }
 
-/** Count from zero (new session, new recording, or the ↺ button). */
+// The set as a plot: each rep's range as a share of the first reps' (with the line a rep must reach), and its time
+// against the set's average. Drawn only while Details is open, and only when the set changed.
+function drawPlot(tr) {
+  if (!el.plot || !document.body.classList.contains('details-open')) return;
+  const reps = tr?.reps ?? [], key = `${tr?.exercise}|${tr?.name}|${reps.length}|${reps[reps.length - 1]?.far}|${reps[reps.length - 1]?.duration}`;
+  if (key === plotKey) return;
+  plotKey = key;
+  const g = el.plot.getContext('2d'), W = el.plot.width, H = el.plot.height, css = getComputedStyle(document.documentElement);
+  const col = (name, fallback) => css.getPropertyValue(name).trim() || fallback;
+  const lime = col('--accent', '#b5f23d'), cyan = col('--accent-2', '#6ee7f3'), amber = col('--warn', '#ffc857'), muted = col('--muted', '#9aa7bd'), line = col('--line', '#26324a');
+  g.clearRect(0, 0, W, H);
+  g.font = '500 22px Inter, system-ui, sans-serif';   // the canvas is shown at about half its size on a phone
+  g.textBaseline = 'middle';
+  const part = tr ? PART[tr.joint] : 'range';
+  el.plotTitle.textContent = tr?.name ? `${tr.name}: each rep against your first reps` : 'Each rep against your first reps';
+  if (!reps.length) {
+    g.fillStyle = muted;
+    g.textAlign = 'center';
+    g.fillText('The reps of the set appear here as you do them.', W / 2, H / 2);
+    el.plotNote.textContent = '';
+    return;
+  }
+  const L = 84, R = W - 12, top = 44, mid = 236, bot = H - 22, n = Math.max(reps.length, 8), step = (R - L) / n, bw = Math.min(48, step * 0.62);
+  // range: 0 … 125% of the first reps
+  const y = (v) => mid - (mid - top) * Math.min(1.25, Math.max(0, v)) / 1.25;
+  g.strokeStyle = line; g.lineWidth = 1;
+  g.beginPath(); g.moveTo(L, mid + 0.5); g.lineTo(R, mid + 0.5); g.stroke();
+  for (const [v, text, dash, c] of [[1, '100%', [], cyan], [tr.limit, `${Math.round(100 * tr.limit)}%`, [5, 5], amber]]) {
+    g.strokeStyle = c; g.setLineDash(dash);
+    g.beginPath(); g.moveTo(L, y(v)); g.lineTo(R, y(v)); g.stroke();
+    g.setLineDash([]); g.fillStyle = c; g.textAlign = 'right';
+    g.fillText(text, L - 6, y(v));
+  }
+  reps.forEach((r, i) => {
+    const x = L + step * (i + 0.5), v = Number.isFinite(r.ratio) ? r.ratio : 1;
+    g.fillStyle = v < tr.warn ? amber : lime;
+    g.fillRect(x - bw / 2, y(v), bw, mid - y(v));
+    g.fillStyle = muted; g.textAlign = 'center';
+    g.fillText(String(r.n), x, mid + 18);
+  });
+  // time per rep, against the set's average
+  const durs = reps.map((r) => r.duration), have = durs.filter(Number.isFinite);
+  if (have.length >= 2) {
+    const avg = mean(have), hi = Math.max(...have, 1.3 * avg), lo = Math.min(...have, 0.7 * avg), ty = (v) => bot - (bot - (mid + 76)) * (v - lo) / Math.max(hi - lo, 1e-6);
+    g.strokeStyle = line; g.setLineDash([5, 5]);
+    g.beginPath(); g.moveTo(L, ty(avg)); g.lineTo(R, ty(avg)); g.stroke();
+    g.setLineDash([]);
+    g.strokeStyle = cyan; g.lineWidth = 3; g.beginPath();
+    let pen = false;
+    durs.forEach((d, i) => { if (!Number.isFinite(d)) return; const x = L + step * (i + 0.5); if (pen) g.lineTo(x, ty(d)); else g.moveTo(x, ty(d)); pen = true; });
+    g.stroke();
+    g.fillStyle = cyan;
+    durs.forEach((d, i) => { if (Number.isFinite(d)) { g.beginPath(); g.arc(L + step * (i + 0.5), ty(d), 5, 0, 2 * Math.PI); g.fill(); } });
+    g.fillStyle = muted; g.textAlign = 'right';
+    g.fillText(`${avg.toFixed(1)} s`, L - 6, ty(avg));
+  }
+  g.fillStyle = muted; g.textAlign = 'left';
+  g.fillText(`range of the ${part}, against the first reps`, L, 16);
+  g.fillText('time per rep', L, mid + 52);
+  // in words: the rep furthest from the first reps, and the pace
+  const worst = reps.filter((r) => Number.isFinite(r.ratio)).reduce((a, r) => (!a || Math.abs(r.ratio - 1) > Math.abs(a.ratio - 1) ? r : a), null);
+  const notes = [];
+  if (worst) {
+    notes.push(Math.abs(worst.ratio - 1) < 0.08 ? `Every rep within 8% of your first reps (${part} ${deg(tr.first.far)}).`
+      : `Biggest difference: rep ${worst.n} at ${Math.round(100 * worst.ratio)}% of your first reps (${part} ${deg(worst.far)}, first ${deg(tr.first.far)}).`);
+  }
+  if (have.length >= 3) {
+    const avg = mean(have), slow = reps.reduce((a, r) => (Number.isFinite(r.duration) && (!a || r.duration > a.duration) ? r : a), null);
+    notes.push(`Pace: ${avg.toFixed(1)} s per rep on average, slowest rep ${slow.n} (${slow.duration.toFixed(1)} s).`);
+  }
+  notes.push(`A rep counts from ${Math.round(100 * tr.limit)}% of the first reps' range (dashed line).`);
+  el.plotNote.textContent = notes.join(' ');
+}
+
+/** Count from zero (new session, new recording, or the reset button). */
 export function resetReps() {
   counter.reset();
   resetWorkoutRun();
   poses = [];
   dirs = new Map();
-  tempo = null;
-  tempoNote = null;
-  shownKey = '';
+  known = new Map();
+  tempo = tempoNote = words = rested = lastTrack = tip = null;
+  shownKey = plotKey = '';
   renderRepCounter();
 }
 
+/** The training panel (and with it the training screen: the video replaces the home screen) on or off. */
 export function showRepCounter(on) {
   if (el) el.box.hidden = !on;
+  document.body.classList.toggle('running', !!on);
 }

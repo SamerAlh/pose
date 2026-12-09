@@ -84,9 +84,15 @@ const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch { /* this vi
 // ---- profiles: who is training ----
 
 /** All profiles, oldest first (a first one, "Me", is made when there is none). */
+let firstProfile = null;   // the first profile while it is being made
 export async function profiles() {
-  const list = await all('profiles');
-  if (!list.length) list.push(await put('profiles', { id: newId(), name: 'Me', unit: 'kg', created: Date.now() }));
+  let list = await all('profiles');
+  if (!list.length) {
+    // several parts of the app ask at once when it starts: one "Me" for all of them
+    firstProfile ??= put('profiles', { id: newId(), name: 'Me', unit: 'kg', created: Date.now() }).finally(() => { firstProfile = null; });
+    await firstProfile;
+    list = await all('profiles');
+  }
   return list.sort((a, b) => a.created - b.created);
 }
 

@@ -18,7 +18,13 @@
 // Strict judging. Every movement is compared with the exercise's reference (its last accepted reps: which joints
 // move, how far, from where). It counts only when it is the same movement, reaches 70% of the reference, started
 // back at the start position, and the trunk and the joints that stay still did not move more; otherwise it is not
-// counted and says why ("go lower", "lower your arms fully", "keep your back straight"). The first exercise starts
+// counted and says why ("go lower", "lower your arms fully", "keep your back straight").
+// No drifting. The last accepted reps follow the person, so judged against them alone a set could slide, a little
+// per rep, into half reps. Each exercise therefore keeps its first reps (the anchor: the median of its first five
+// counted reps, fixed from then on): a rep must also reach 70% of their movement, start from their start position
+// and keep their trunk position. A rep below 85% of them still counts and, the second time in a row, gets a tip.
+// Every counted rep carries how it compares with both (vs: its main joint's far and start angles, those of the
+// first reps and of the last ones). The first exercise starts
 // when two alike movements are seen (both then counted); another kind of movement starts a new exercise with its
 // own count (two alike after a rest, three in the middle of a set), or goes back to an earlier exercise.
 // Bench (bench/counter-bench.js, synthetic): see its header for the scenarios and results.
@@ -71,6 +77,9 @@ export const COUNTER_DEFAULTS = {
   trunkTol: 15,      // °, the trunk may lean this much further than in the reference ("keep your back straight")
   stillMax: 12,      // °, a joint moving less in the reference stays still…
   stillTol: 25,      // °, … and may not move more than this
+  anchorReps: 5,     // the anchor: median fingerprint of the exercise's first counted reps, fixed after this many
+  anchorDepth: 0.7,  // a rep must reach this share of the anchor's movement too (no sliding into half reps)
+  driftWarn: 0.85,   // two counted reps in a row below this share of the anchor get a tip
   minExercise: 25,   // °, the smallest movement that can start an exercise
   startReps: 2,      // alike movements that start an exercise (counted together once they match)…
   switchReps: 3,     // … or switch to another one in the middle of a set
@@ -623,6 +632,19 @@ function fault(fp, ref, cmp, o) {
   return null;
 }
 
+/** The joint that moves most in a reference. */
+function mainJoint(ref) {
+  return JOINTS.reduce((a, j) => (isNum(ref.D[j]) && !(Math.abs(ref.D[j]) <= Math.abs(ref.D[a] ?? 0)) ? j : a), JOINTS[0]);
+}
+
+/** What keeps a rep that matches the last reps from counting against the exercise's first reps (the anchor): not
+ *  back at their start position, not as far, the trunk leaning further. Null when it counts, or when the anchor's
+ *  main joints were not seen in this rep (no verdict). */
+function anchorFault(fp, anchor, o) {
+  const cmp = compare(fp, anchor, o);
+  return cmp.key ? fault(fp, anchor, cmp, { ...o, minDepth: o.anchorDepth, stillTol: Infinity }) : null;
+}
+
 // The words for a fault, from the joint and the reference's direction (clinical angles: flexion and elevation grow).
 function cueText(f, ref, plural) {
   const pos = !(ref.D[f.joint] < 0), s = plural ? 's' : '';
@@ -709,6 +731,14 @@ export function createRepCounter(options = {}) {
 
   function countRep(c) {
     const prev = cur[cur.length - 1];
+    if (ex.first.length < o.anchorReps) { ex.first.push(c.fp); ex.anchor = combine(ex.first, median); }
+    // how it compares: with the exercise's first reps (ratio: the share of their movement reached) and its last ones
+    const a = ex.anchor, m = mainJoint(a), avg = ex.reps.length ? refOf(ex) : a, cm = compare(c.fp, a, o);
+    c.vs = {
+      joint: m, far: c.fp.F[m], start: c.fp.S[m], ratio: cm.key ? cm.ratio : NaN,
+      first: { far: a.F[m], start: a.S[m] }, avg: { far: avg.F[m], start: avg.S[m] },
+    };
+    c.tip = c.vs.ratio < o.driftWarn && prev?.vs?.ratio < o.driftWarn ? cueText({ cue: 'further', joint: m }, a, plural(ex)) : null;
     Object.assign(c, {
       kind: 'rep', status: 'counted', n: cur.length + 1, exercise: ex.n, set: ex.sets + 1,
       duration: prev ? c.tFar - prev.tFar : NaN,
@@ -736,7 +766,8 @@ export function createRepCounter(options = {}) {
     return {
       kind: 'set', exercise: e.n, set: e.sets, count: reps.length, label: exerciseLabel(refOf(e)), fp: refOf(e),
       start: t0, end: t1,
-      reps: reps.map((r) => ({ t: r.tFar, key: r.key, from: r.from, to: r.to, timing: r.timing ?? null })),
+      reps: reps.map((r) => ({ t: r.tFar, key: r.key, from: r.from, to: r.to, timing: r.timing ?? null, far: r.vs?.far, ratio: r.vs?.ratio, duration: r.duration })),
+      track: e.anchor ? { joint: mainJoint(e.anchor), first: { far: e.anchor.F[mainJoint(e.anchor)], start: e.anchor.S[mainJoint(e.anchor)] } } : null,
       missed: misses.filter((m) => m.exercise === e.n && m.tFar >= t0 - 1 && m.tFar <= t1 + 1).map((m) => m.cue),
     };
   }
@@ -761,7 +792,7 @@ export function createRepCounter(options = {}) {
     const ok = (e) => list.every((c) => { const r = refOf(e), cm = compare(c.fp, r, o); return cm.same && !fault(c.fp, r, cm, o); });
     const earlier = exercises.find((e) => e !== ex && ok(e));
     closeSet();
-    ex = earlier ?? { n: exercises.length + 1, reps: [], sets: 0 };
+    ex = earlier ?? { n: exercises.length + 1, reps: [], sets: 0, first: [], anchor: null };
     if (!earlier) exercises.push(ex);
     pending = [];
     let rep = null;
@@ -776,10 +807,12 @@ export function createRepCounter(options = {}) {
     if (ex) {
       const ref = refOf(ex), cmp = compare(c.fp, ref, o);
       if (cmp.same) {
-        const f = fault(c.fp, ref, cmp, o);
+        // against the last reps, then against the first ones (the anchor), so a set cannot drift
+        let f = fault(c.fp, ref, cmp, o), against = ref;
+        if (!f && ex.anchor) { f = anchorFault(c.fp, ex.anchor, o); against = ex.anchor; }
         if (!f) { pending = []; return countRep(c); }
-        const cue = cueText(f, ref, plural(ex));
-        Object.assign(c, { kind: 'miss', status: 'missed', exercise: ex.n, cue, fault: f.cue, joint: f.joint, value: f.value, target: f.target });
+        const cue = cueText(f, against, plural(ex));
+        Object.assign(c, { kind: 'miss', status: 'missed', exercise: ex.n, cue, fault: f.cue, joint: f.joint, value: f.value, target: f.target, drift: against !== ref });
         misses.push(c);
         if (misses.length > 200) misses.shift();
         return c;
@@ -864,7 +897,7 @@ export function createRepCounter(options = {}) {
       for (const s of kept()) totals.set(s.exercise, (totals.get(s.exercise) ?? 0) + s.reps.length);
       const timed = [...cur].reverse().find((r) => r.timing);
       return {
-        exercise: ex?.n ?? 0, label: ex ? exerciseLabel(refOf(ex)) : '',
+        exercise: ex?.n ?? 0, label: ex ? exerciseLabel(refOf(ex)) : '', fp: ex ? refOf(ex) : null,
         tempo: timed ? { n: timed.n, ...timed.timing } : null,
         set: ex ? ex.sets + 1 : 1, count: cur.length, last: cur[cur.length - 1] ?? null,
         bySide: Object.fromEntries(sides.map((s) => [s.name, only(s.name)])),
@@ -872,6 +905,12 @@ export function createRepCounter(options = {}) {
         others: exercises.filter((e) => e !== ex && totals.get(e.n))
           .map((e) => ({ n: e.n, label: exerciseLabel(refOf(e)), total: totals.get(e.n) })),
         miss: misses[misses.length - 1] ?? null, pending: pending.length, t: lastT,
+        // the set's reps against the exercise's first reps: the main joint, its far and start angles then and now
+        track: ex?.anchor ? {
+          joint: mainJoint(ex.anchor), first: { far: ex.anchor.F[mainJoint(ex.anchor)], start: ex.anchor.S[mainJoint(ex.anchor)] },
+          limit: o.anchorDepth, warn: o.driftWarn,
+          reps: cur.map((r) => ({ n: r.n, far: r.vs?.far, start: r.vs?.start, ratio: r.vs?.ratio, duration: r.duration, tip: !!r.tip })),
+        } : null,
       };
     },
     /** All kept sets (including the current one when it is long enough), by exercise, and the movements not counted. */

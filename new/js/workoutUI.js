@@ -9,6 +9,9 @@ import { store } from './store.js';
 import * as log from './trainingLog.js';
 import { openWorkout } from './workoutView.js';
 import { phaseWords } from './tempo.js';
+import { suggestExercise } from './exerciseLibrary.js';
+import { exerciseContext } from './liveCoach.js';
+import { kgText } from './coach.js';
 
 const RECOGNISED = 0.95, LIKELY = 0.85;   // likeness to take a saved exercise as it is, or to ask "Squat?"
 const JOINT_NAME = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
@@ -49,6 +52,9 @@ export async function initWorkoutUI() {
   }));
   el.unit.addEventListener('click', switchUnit);
   el.yes.addEventListener('click', () => confirmExercise());
+  // how the set felt: one tap, or none (the next target stays the same after a hard set)
+  el.feel = { easy: byId('setCardEasy'), ok: byId('setCardOk'), hard: byId('setCardHard') };
+  for (const [v, b] of Object.entries(el.feel)) b?.addEventListener('click', () => edit((s) => { s.effort = s.effort === v ? null : v; }));
   el.no.addEventListener('click', () => openNaming(''));
   el.change.addEventListener('click', () => openNaming(run.get(shown?.n)?.name ?? ''));
   el.nameSave.addEventListener('click', () => nameExercise(el.name.value));
@@ -56,7 +62,9 @@ export async function initWorkoutUI() {
   el.profile.addEventListener('change', changeProfile);
   // a backup was loaded (workoutView.js): new people, and maybe someone else training
   window.addEventListener('traininglogchange', async () => {
+    const before = profile?.id;
     profile = await log.currentProfile();
+    if (before && before !== profile.id) run = new Map();   // someone else: the exercises are theirs from now on
     await fillProfiles();
     paint();
   });
@@ -88,6 +96,7 @@ async function fillNames() {
 export function resetWorkoutRun() {
   run = new Map();
   runId = newRunId();
+  hideSetCard();   // its set is saved; the card belongs to the run that ended
 }
 
 /** A rep was counted: the first rep of a new set closes the card (it is saved already). */
@@ -131,18 +140,40 @@ export async function noteSetDone(ev, dir) {
   await saving;
 }
 
+// Which exercise a movement is. One of the person's saved ones: taken as it is when very alike, asked about when
+// quite alike. Else a common exercise it looks like (exerciseLibrary.js): always asked about ("Squat?"), and saved
+// as the person's own on Yes. Else unnamed.
+async function match(fp, dir) {
+  const best = log.recognise(await log.exercisesOf(profile.id), fp, dir)[0];
+  if (best?.score >= LIKELY) return { exerciseId: best.exercise.id, name: best.exercise.name, ask: best.score < RECOGNISED };
+  const common = suggestExercise(fp, dir);
+  return common ? { exerciseId: null, name: common.name, ask: true } : null;
+}
+
+/**
+ * Which exercise the counter's exercise number n is, as soon as it has a fingerprint (its first reps): the entry of
+ * this counting run { exerciseId, name, ask, label, … }; exerciseId is null for a movement not saved yet. The set
+ * card and the live coach (repCounterUI.js) share it.
+ */
+export async function identifyExercise(n, fp, dir = null, label = '') {
+  if (run.has(n)) return run.get(n);
+  profile = await log.currentProfile();
+  const found = await match(fp, dir);
+  if (!run.has(n)) run.set(n, { exerciseId: null, name: null, label, ask: false, setIds: [], fp, dir, ...found });
+  return run.get(n);
+}
+
 async function saveFinishedSet(ev, dir) {
   profile = await log.currentProfile();
   const session = await log.sessionFor(profile.id);
-  let entry = run.get(ev.exercise);
-  if (!entry) {
-    // which saved exercise this is: taken as it is when very alike, asked about when quite alike, else unnamed
-    const best = log.recognise(await log.exercisesOf(profile.id), ev.fp, dir)[0];
-    entry = { exerciseId: null, name: null, label: ev.label, ask: false, setIds: [], fp: ev.fp, dir };
-    if (best?.score >= LIKELY) Object.assign(entry, { exerciseId: best.exercise.id, name: best.exercise.name, ask: best.score < RECOGNISED });
-    run.set(ev.exercise, entry);
-    if (entry.exerciseId && !entry.ask) await learn(entry);
+  const entry = await identifyExercise(ev.exercise, ev.fp, dir, ev.label);
+  // the whole set says more than its first reps: look again while the exercise is not sure
+  if (!entry.exerciseId || entry.ask) {
+    const found = await match(ev.fp, dir);
+    if (found && (!entry.exerciseId || !found.ask)) Object.assign(entry, found);
   }
+  Object.assign(entry, { fp: ev.fp, dir: dir ?? entry.dir, label: ev.label });
+  if (entry.exerciseId && !entry.ask && !entry.learned) { entry.learned = true; await learn(entry); }
   const { tempo, depth } = setStats(ev, dir), lastW = await lastWeight(entry);
   const set = {
     profileId: profile.id, sessionId: session.id, exerciseId: entry.ask ? null : entry.exerciseId, exerciseNo: ev.exercise,
@@ -155,9 +186,20 @@ async function saveFinishedSet(ev, dir) {
   entry.weight = set.weight;
   session.end = set.time;
   await log.saveSession(session);
-  shown = { set, n: ev.exercise, lastW };
+  shown = { set, n: ev.exercise, lastW, target: null };
   paint();
   el.card.hidden = false;
+  await noteTarget(entry);
+}
+
+// today's target for the card's exercise (from its last workout), shown next to last time's weight
+async function noteTarget(entry) {
+  if (!shown || !entry?.exerciseId) return;
+  const at = shown;
+  const ctx = await exerciseContext(entry.exerciseId, profile).catch(() => null);
+  if (shown !== at) return;
+  shown.target = ctx?.target ?? null;
+  paint();
 }
 
 // the exercise learns how it looked this time (one more fingerprint), and is marked as used
@@ -193,11 +235,20 @@ async function assign(entry) {
 
 async function confirmExercise() {
   const entry = run.get(shown?.n);
+  // a common exercise suggested by the app: it becomes one of the person's own (or joins theirs of that name)
+  if (entry?.ask && !entry.exerciseId && entry.name) { await nameExercise(entry.name); return; }
   if (!entry?.exerciseId) return;
   entry.ask = false;
+  entry.learned = true;
   await learn(entry);
   await assign(entry);
   paint();
+  named(shown.n);
+}
+
+// the exercise of the counter's number n has a name now: the live coach follows it from here
+function named(n) {
+  window.dispatchEvent(new CustomEvent('exercisenamed', { detail: { n } }));
 }
 
 async function openNaming(value) {
@@ -214,10 +265,13 @@ async function nameExercise(raw) {
   const same = (await log.exercisesOf(profile.id)).find((e) => e.name.toLowerCase() === name.toLowerCase());
   const e = same ?? await log.addExercise(profile.id, name, entry.fp, entry.dir);
   Object.assign(entry, { exerciseId: e.id, name: e.name, ask: false });
+  entry.learned = true;
   if (same) await learn(entry);
   await assign(entry);
   el.nameRow.hidden = true;
   paint();
+  named(shown.n);
+  await noteTarget(entry);
 }
 
 async function switchUnit() {
@@ -251,6 +305,7 @@ async function changeProfile() {
     await log.saveSet(shown.set);
   }
   paint();
+  window.dispatchEvent(new Event('traininglogchange'));
 }
 
 function paint() {
@@ -270,11 +325,15 @@ function paint() {
   el.unit.textContent = profile.unit;
   el.wMinus.disabled = !w;
   el.none.setAttribute('aria-pressed', String(!w));
-  el.last.textContent = shown.lastW ? `last ${log.weightText(shown.lastW, profile.unit)}` : '';
+  const hints = [];
+  if (shown.lastW) hints.push(`last ${log.weightText(shown.lastW, profile.unit)}`);
+  if (shown.target?.kg > 0 && Math.abs(shown.target.kg - log.toKg(shown.lastW)) > 0.01) hints.push(`today's target ${kgText(shown.target.kg, profile.unit)}`);
+  el.last.textContent = hints.join(' · ');
+  for (const [v, b] of Object.entries(el.feel ?? {})) b?.setAttribute('aria-pressed', String(s.effort === v));
   const parts = [];
   if (s.tempo) {
     const words = phaseWords(s.tempo.dir), f = (v) => (isNum(v) ? v.toFixed(1) : '–');
-    parts.push(`⏱ ${words.out} ${f(s.tempo.out)}${s.tempo.hold >= 0.2 ? ` · hold ${f(s.tempo.hold)}` : ''} · ${words.back} ${f(s.tempo.back)} s`);
+    parts.push(`${words.out} ${f(s.tempo.out)}${s.tempo.hold >= 0.2 ? ` · hold ${f(s.tempo.hold)}` : ''} · ${words.back} ${f(s.tempo.back)} s`);
   }
   if (s.depth) parts.push(`${JOINT_NAME[s.depth.joint]} ${s.depth.deg}°`);
   el.info.textContent = parts.join(' · ');

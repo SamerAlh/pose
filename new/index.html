@@ -7,28 +7,65 @@
   <meta name="description"
     content="Real-time pose tracking and analysis with GPU-accelerated AI. Camera-based motion capture, angle measurement, and biomechanical analysis." />
   <meta name="keywords" content="pose estimation, motion tracking, angle analysis, biomechanics, AI, computer vision" />
-  <title>Pose Tracker – Performance & Analysis</title>
+  <title>Pose Tracker</title>
   <!-- installable app (manifest), its icons and colour; offline use: sw.js -->
   <link rel="manifest" href="manifest.webmanifest">
-  <meta name="theme-color" content="#0b1220">
+  <meta name="theme-color" content="#0a0f1a">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
 
   <!-- Fonts (crossorigin: kept for offline use) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet" crossorigin="anonymous">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
 
   <link rel="stylesheet" href="./css/styles.css">
+  <!-- the look: colours, type, home, training panel, bottom bar (over the older rules above) -->
+  <link rel="stylesheet" href="./css/app.css">
 </head>
 
 <body>
-  <header>
+  <!-- icons (stroke drawings, coloured by the text colour) -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></symbol>
+    <symbol id="i-train" viewBox="0 0 24 24"><circle cx="12" cy="5" r="2"/><path d="M12 7v6l-4 7M12 13l4 7M6 10l6-1 6 1"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19V5M4 19h16M8 15l4-5 3 3 4-6"/></symbol>
+    <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></symbol>
+    <symbol id="i-voice" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.5 6.5a8 8 0 0 1 0 11"/></symbol>
+    <symbol id="i-mute" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6L7 10H4z"/><path d="M16 9.5l5 5M21 9.5l-5 5"/></symbol>
+    <symbol id="i-timer" viewBox="0 0 24 24"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 2M9.5 3h5"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.6-5.9M4 4v4.5h4.5"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+    <symbol id="i-install" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5L12 15l4.5-4.5M5 20h14"/></symbol>
+  </svg>
+
+  <header class="topbar">
     <h1>Pose Tracker</h1>
+    <!-- who is training (js/home.js); the same people as on the set card and in the workout screen -->
+    <label class="who" title="Who is training">
+      <span id="whoInitial" class="who-dot" aria-hidden="true"></span>
+      <select id="homeProfile" aria-label="Who is training"></select>
+    </label>
   </header>
 
   <div id="main">
-    <!-- On a phone only the main buttons show (Start or Stop, Workout, More); "more" ones appear with ⋯ More -->
+    <!-- Home (js/home.js): shown while nothing runs. This week, what to do today from the last workout, Start. -->
+    <section id="home" class="home" aria-labelledby="homeHello">
+      <h2 id="homeHello">Ready to train</h2>
+      <p id="homeSub" class="home-sub"></p>
+      <div id="homeWeek" class="week"></div>
+      <h3 id="homePlanTitle" class="eyebrow" hidden>Today, from last time</h3>
+      <div id="homePlan" class="plan"></div>
+      <p id="homeHint" class="home-hint"></p>
+      <button id="startCameraBtn" type="button" class="primary"><svg class="icon" aria-hidden="true"><use href="#i-camera"></use></svg>Start training</button>
+      <!-- shown when the browser can install the app (js/appInstall.js); under More for a while once declined -->
+      <button id="installBtn" type="button" hidden
+        title="An icon on the home screen, its own full window, and it works without internet once used online"><svg class="icon" aria-hidden="true"><use href="#i-install"></use></svg>Install as an app</button>
+    </section>
+
+    <!-- Everything else (More): models, calibration, video files, recording, analysis -->
     <div class="controls">
       <!-- Model selector -->
       <select id="modelSelect" class="more" title="Pose Model" aria-label="Pose Model">
@@ -47,49 +84,39 @@
 
       <button id="togglePlane3DBtn" class="more" aria-pressed="false">Use Model 3D: Off</button>
       <button id="calibrateBtn" class="more"
-        title="Stand facing the camera, arms relaxed, legs straight, for about 2 s: measures your own proportions, so a turned view can be corrected exactly">📏 Calibrate</button>
-      <button id="toggleHRBtn" class="more" aria-pressed="false" title="Heart rate from face colour (experimental)">❤️ HR: Off</button>
+        title="Stand facing the camera, arms relaxed, legs straight, for about 2 s: measures your own proportions, so a turned view can be corrected exactly">Calibrate</button>
+      <button id="toggleHRBtn" class="more" aria-pressed="false" title="Heart rate from face colour (experimental)">Heart rate: off</button>
 
       <!-- Camera & actions -->
       <select id="cameraSelect" class="more" title="Camera" aria-label="Camera"></select>
-      <button id="startCameraBtn" class="main-action">📷 Start<span class="wide-only"> Camera</span></button>
-      <button id="stopBtn" class="main-action" disabled>Stop</button>
-      <button id="toggleAnglesBtn" class="more" aria-pressed="false">👁️ Show Angles</button>
+      <button id="toggleAnglesBtn" class="more" aria-pressed="false">Show angles</button>
 
-      <label for="videoFile" id="videoFileLabel" class="more">📁 Load Video</label>
+      <label for="videoFile" id="videoFileLabel" class="more">Load a video</label>
       <input type="file" id="videoFile" accept="video/*" />
 
       <!-- Every frame of a video file with its exact time (slower than real time) -->
       <label for="analyzeVideoFile" id="analyzeVideoLabel" class="action-label more"
-        title="Runs the pose model on every frame with its exact time; slower than real time">🎞️ Analyze Video (all frames)</label>
+        title="Runs the pose model on every frame with its exact time; slower than real time">Analyze a video (all frames)</label>
       <input type="file" id="analyzeVideoFile" accept="video/*" />
 
       <!-- NEW: Toggles for Recording and Learning -->
-      <button id="recordBtn" class="more">🔴 Start Rec</button>
-      <button id="learnBtn" class="more">📘 Start Learning</button>
+      <button id="recordBtn" class="more">Start recording</button>
+      <button id="learnBtn" class="more">Start learning</button>
 
       <!-- Existing Live Match -->
-      <button id="liveMatchBtn" class="more">🎥 Live match</button>
+      <button id="liveMatchBtn" class="more">Live match</button>
 
       <!-- NEW: CSV Import for Analysis -->
-      <label for="csvImport" id="csvImportLabel" class="action-label more">📈 Analysis Import</label>
+      <label for="csvImport" id="csvImportLabel" class="action-label more">Import an analysis</label>
       <input type="file" id="csvImport" accept=".csv" />
 
-      <!-- the training log: this workout, history (js/workoutView.js) -->
-      <button id="workoutBtn" type="button" class="main-action" title="This workout and the history of each exercise (kept on this device)">📋 Workout</button>
-      <!-- phone only: shows or hides the other buttons -->
-      <button id="moreBtn" type="button" class="main-action" aria-expanded="false" title="More buttons and settings">⋯ More</button>
-      <!-- shown when the browser can install the app (js/appInstall.js) -->
-      <button id="installBtn" type="button" class="main-action" hidden
-        title="An icon on the home screen, its own full window, and it works without internet once used online">📲 Install as an app</button>
-
       <!-- Cloud Files -->
-      <button id="toggleFilesBtn" style="display:none">📂 My Cloud Files</button>
+      <button id="toggleFilesBtn" style="display:none">My cloud files</button>
 
       <!-- Auth -->
       <div class="auth">
         <span id="userBadge" class="pill" style="display:none;"></span>
-        <div id="avatar" class="avatar" style="display:none;">👤</div>
+        <div id="avatar" class="avatar" style="display:none;"></div>
         <button id="signOutBtn" style="display:none;">Sign out</button>
       </div>
     </div>
@@ -106,44 +133,23 @@
 
       <div class="stage">
         <canvas id="canvas" width="640" height="480" aria-label="Camera output"></canvas>
-        <!-- live rep count over the video (js/repCounterUI.js) -->
-        <div id="repCounter" class="rep-counter idle" hidden>
+        <!-- over the video: the exercise and the set (js/repCounterUI.js), voice, target tempo, count from zero -->
+        <div class="stage-chip">
           <div id="repExercise" class="rep-exercise"></div>
-          <div id="repCount" class="rep-count" aria-live="polite">0</div>
           <div id="repLabel" class="rep-label">reps</div>
-          <div id="repDetail" class="rep-detail"></div>
-          <div id="repTempo" class="rep-tempo"></div>
-          <div id="repSets" class="rep-detail"></div>
-          <div id="repMiss" class="rep-miss" role="status"></div>
-          <div class="rep-actions">
-            <button id="repVoiceBtn" type="button" aria-pressed="false">🔈</button>
-            <button id="repTempoBtn" type="button" aria-pressed="false" aria-controls="repTempoPanel">⏱</button>
-            <button id="repResetBtn" type="button" title="Count from zero again">↺</button>
-          </div>
-          <!-- target tempo (js/tempo.js): seconds down, at the bottom, up, at the top -->
-          <div id="repTempoPanel" class="rep-tempo-panel" hidden>
-            <div class="rep-tempo-title">Target tempo, in seconds</div>
-            <div class="rep-tempo-grid">
-              <label>Down <input id="tempo_down" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="3"></label>
-              <label>Bottom <input id="tempo_bottom" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
-              <label>Up <input id="tempo_up" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
-              <label>Top <input id="tempo_top" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="0"></label>
-            </div>
-            <div class="rep-tempo-hint">Like 3-1-1-0: 3 s down, 1 s pause at the bottom, 1 s up, no pause at the top. A rep
-              that rushes a phase still counts and gets a tip.</div>
-            <div class="rep-tempo-buttons">
-              <button id="tempoSave" type="button">Set</button>
-              <button id="tempoOff" type="button">Off</button>
-            </div>
-          </div>
+        </div>
+        <div class="rep-actions">
+          <button id="repVoiceBtn" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-mute"></use></svg></button>
+          <button id="repTempoBtn" type="button" aria-pressed="false" aria-controls="repTempoPanel"><svg class="icon" aria-hidden="true"><use href="#i-timer"></use></svg><span id="repTempoText"></span></button>
+          <button id="repResetBtn" type="button" title="Count from zero again" aria-label="Count from zero again"><svg class="icon" aria-hidden="true"><use href="#i-reset"></use></svg></button>
         </div>
         <!-- the set just finished: exercise, reps and weight, saved on this device (js/workoutUI.js) -->
         <div id="setCard" class="set-card" role="dialog" aria-labelledby="setCardTitle" hidden>
           <div class="set-card-head">
             <strong id="setCardTitle">Set done</strong>
             <select id="setCardProfile" aria-label="Who is training"></select>
-            <button id="setCardSummary" type="button" class="set-card-x" title="This workout so far">📋</button>
-            <button id="setCardClose" type="button" class="set-card-x" aria-label="Close (the set is saved)">✕</button>
+            <button id="setCardSummary" type="button" class="set-card-x" title="This workout so far" aria-label="This workout so far"><svg class="icon" aria-hidden="true"><use href="#i-list"></use></svg></button>
+            <button id="setCardClose" type="button" class="set-card-x" aria-label="Close (the set is saved)"><svg class="icon" aria-hidden="true"><use href="#i-close"></use></svg></button>
           </div>
           <div class="set-card-row">
             <span id="setCardExercise" class="set-card-exercise">Exercise</span>
@@ -169,30 +175,91 @@
             <button id="setCardNone" type="button" aria-pressed="false" title="No weight (body weight)">none</button>
             <span id="setCardLast" class="set-card-last"></span>
           </div>
+          <div class="set-card-row">
+            <span class="set-card-label" id="setCardFeelLabel">How did it feel?</span>
+            <div class="set-card-feel" role="group" aria-labelledby="setCardFeelLabel">
+              <button id="setCardEasy" type="button" aria-pressed="false">Easy</button>
+              <button id="setCardOk" type="button" aria-pressed="false">Just right</button>
+              <button id="setCardHard" type="button" aria-pressed="false">Hard</button>
+            </div>
+          </div>
           <div id="setCardInfo" class="set-card-info"></div>
           <div id="setCardNote" class="set-card-note"></div>
         </div>
         <datalist id="exerciseNames"></datalist>
       </div>
+      <!-- the training panel (js/repCounterUI.js): the count, what the coach says, pace, range and tempo of the last rep -->
+      <section id="repCounter" class="coach idle" aria-label="Count and coach" hidden>
+        <div class="coach-main">
+          <div class="ring">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
+              <circle id="repArc" class="ring-arc" cx="60" cy="60" r="52" transform="rotate(-90 60 60)"></circle>
+            </svg>
+            <div class="ring-in">
+              <div id="repCount" class="rep-count" aria-live="polite">0</div>
+              <div id="repOf" class="ring-of"></div>
+            </div>
+          </div>
+          <div class="coach-say">
+            <div id="coachLine" class="coach-line" role="status"></div>
+            <div id="coachSub" class="coach-sub"></div>
+            <div id="repMiss" class="rep-miss" role="status"></div>
+          </div>
+        </div>
+        <div class="coach-stats">
+          <div class="stat"><span class="stat-k">Pace</span><span id="statPace" class="stat-v">–</span><span id="statPaceD" class="stat-d"></span></div>
+          <div class="stat"><span id="statRangeK" class="stat-k">Range</span><span id="statRange" class="stat-v">–</span><span id="statRangeD" class="stat-d"></span></div>
+          <div class="stat"><span id="statTempoK" class="stat-k">Tempo</span><span id="statTempo" class="stat-v">–</span><span id="statTempoD" class="stat-d"></span></div>
+        </div>
+        <div id="repSets" class="rep-detail"></div>
+        <!-- target tempo (js/tempo.js): seconds down, at the bottom, up, at the top -->
+        <div id="repTempoPanel" class="rep-tempo-panel" hidden>
+          <div class="rep-tempo-title">Target tempo, in seconds</div>
+          <div class="rep-tempo-grid">
+            <label>Down <input id="tempo_down" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="3"></label>
+            <label>Bottom <input id="tempo_bottom" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
+            <label>Up <input id="tempo_up" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="1"></label>
+            <label>Top <input id="tempo_top" type="number" min="0" max="30" step="0.5" inputmode="decimal" placeholder="0"></label>
+          </div>
+          <div class="rep-tempo-hint">Like 3-1-1-0: 3 s down, 1 s pause at the bottom, 1 s up, no pause at the top. A rep
+            that rushes a phase still counts and gets a tip.</div>
+          <div class="rep-tempo-buttons">
+            <button id="tempoSave" type="button">Set</button>
+            <button id="tempoOff" type="button">Off</button>
+          </div>
+        </div>
+        <div class="coach-buttons">
+          <button id="detailsBtn" type="button" aria-expanded="false" aria-controls="details">Details</button>
+          <button id="stopBtn" type="button" class="danger" disabled>Stop</button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Details: each rep against the first reps, then the angles (bars, the last 20 s, the extreme positions) -->
+    <section id="details" class="details" aria-label="Details">
+      <div class="detail-card">
+        <h3 id="repPlotTitle">Each rep against your first reps</h3>
+        <canvas id="repPlot" width="720" height="400" aria-label="Range and time of each rep of the set"></canvas>
+        <p id="repPlotNote" class="hint"></p>
+        <div id="repDetail" class="rep-detail"></div>
+        <div id="repTempo" class="rep-tempo"></div>
+      </div>
       <div id="hud">
         <canvas id="hudCanvas" width="420" height="420" aria-label="Angle HUD"></canvas>
       </div>
-    </div>
-
-    <canvas id="graphCanvas" width="880" height="220" aria-label="Angle graph"></canvas>
-
-    <div style="display:flex; gap:12px; justify-content:center; flex-wrap:wrap;">
-      <div>
-        <div style="color:#a7b0c3; font:13px/1.4 Inter,system-ui;">Most flexed (left knee)</div>
-        <canvas id="snapMax" width="360" height="260"
-          style="border:1px solid rgba(255,255,255,.12);border-radius:16px;background:#05080f;"></canvas>
+      <canvas id="graphCanvas" width="880" height="220" aria-label="Angle graph"></canvas>
+      <div class="snaps">
+        <div>
+          <div class="snap-title">Most flexed (left knee)</div>
+          <canvas id="snapMax" width="360" height="260"></canvas>
+        </div>
+        <div>
+          <div class="snap-title">Most extended (left knee)</div>
+          <canvas id="snapMin" width="360" height="260"></canvas>
+        </div>
       </div>
-      <div>
-        <div style="color:#a7b0c3; font:13px/1.4 Inter,system-ui;">Most extended (left knee)</div>
-        <canvas id="snapMin" width="360" height="260"
-          style="border:1px solid rgba(255,255,255,.12);border-radius:16px;background:#05080f;"></canvas>
-      </div>
-    </div>
+    </section>
 
     <div id="hrPanel" class="hr-panel" style="display:none;">
       <div class="hr-title">Heart Rate (rPPG, experimental: not reliable while moving)</div>
@@ -292,7 +359,12 @@
     </div>
   </div>
 
-  <footer></footer>
+  <!-- bottom bar -->
+  <nav class="tabbar" aria-label="Main">
+    <button id="tabTrain" type="button" aria-current="page"><svg class="icon" aria-hidden="true"><use href="#i-train"></use></svg><span>Train</span></button>
+    <button id="workoutBtn" type="button" title="This workout and the history of each exercise (kept on this device)"><svg class="icon" aria-hidden="true"><use href="#i-chart"></use></svg><span>Workout</span></button>
+    <button id="moreBtn" type="button" aria-expanded="false" title="More buttons and settings"><svg class="icon" aria-hidden="true"><use href="#i-dots"></use></svg><span>More</span></button>
+  </nav>
 
   <!-- Libraries (crossorigin: the offline worker can check and keep them) -->
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.2.0/dist/tf.min.js" crossorigin="anonymous"></script>

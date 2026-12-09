@@ -22,23 +22,28 @@ import { initWorkoutUI, setsSavedSince } from './workoutUI.js';
 import { initWorkoutView, openWorkout } from './workoutView.js';
 import { keepScreenOn } from './wakeLock.js';
 import { initAppInstall, keepLoaded } from './appInstall.js';
+import { initHome, renderHome } from './home.js';
 
-// ---------------------- phone layout ----------------------
-// On a phone only the main buttons show; ⋯ More shows the others (the .more elements, styles.css). When the camera
-// starts, the other buttons fold away and the video scrolls to the top of the screen.
-const PHONE = window.matchMedia('(max-width: 700px)');
-
+// ---------------------- screens ----------------------
+// Home while nothing runs, the video with the training panel while the camera or a video runs (body.running, set by
+// showRepCounter). "More" in the bottom bar opens the other buttons (models, calibration, video files, recording);
+// "Details" under the count opens the plots (each rep against the first reps, the angles).
 function showMore(open) {
   document.body.classList.toggle('more-open', open);
-  const btn = document.getElementById('moreBtn');
-  if (!btn) return;
-  btn.setAttribute('aria-expanded', String(open));
-  btn.textContent = open ? '▴ Less' : '⋯ More';
+  document.getElementById('moreBtn')?.setAttribute('aria-expanded', String(open));
+  if (open) document.querySelector('.controls')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function showDetails(open) {
+  document.body.classList.toggle('details-open', open);
+  const btn = document.getElementById('detailsBtn');
+  if (btn) { btn.setAttribute('aria-expanded', String(open)); btn.textContent = open ? 'Hide details' : 'Details'; }
+  if (open) document.getElementById('details')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
 
 function showStage() {
   showMore(false);
-  if (PHONE.matches) store.els.canvas?.closest('.stage')?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 // ---------------------- bind DOM ----------------------
@@ -101,6 +106,9 @@ function bindEls() {
   });
 
   byId('moreBtn')?.addEventListener('click', () => showMore(!document.body.classList.contains('more-open')));
+  byId('detailsBtn')?.addEventListener('click', () => showDetails(!document.body.classList.contains('details-open')));
+  byId('tabTrain')?.addEventListener('click', () => { showMore(false); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  window.addEventListener('workoutclosed', renderHome);
 
   // Click canvas to pause/play uploaded video
   if (store.els.canvas && store.els.video) {
@@ -123,7 +131,7 @@ function bindEls() {
     anglesBtn.addEventListener('click', () => {
       store.showAngles = !store.showAngles;
       anglesBtn.setAttribute('aria-pressed', store.showAngles ? 'true' : 'false');
-      anglesBtn.textContent = store.showAngles ? '👁️ Hide Angles' : '👁️ Show Angles';
+      anglesBtn.textContent = store.showAngles ? 'Hide angles' : 'Show angles';
     });
   }
   // Plane mode selector
@@ -170,7 +178,7 @@ function bindEls() {
   if (store.els.toggleHRBtn) {
     const btn = store.els.toggleHRBtn;
     const updateLabel = () => {
-      btn.textContent = store.rppg?.enabled ? '❤️ HR: On' : '❤️ HR: Off';
+      btn.textContent = store.rppg?.enabled ? 'Heart rate: on' : 'Heart rate: off';
       btn.setAttribute('aria-pressed', store.rppg?.enabled ? 'true' : 'false');
       if (store.els.hrPanel) store.els.hrPanel.style.display = store.rppg?.enabled ? '' : 'none';
     };
@@ -245,6 +253,8 @@ function stopAll() {
   resetView();
   finishReps();   // the last set is kept (and saved) even when stopped during its rest
   showRepCounter(false);
+  showDetails(false);
+  renderHome();
   // after a workout with the camera: its summary
   const since = store.cameraStartedAt;
   store.cameraStartedAt = null;
@@ -255,13 +265,13 @@ function stopAll() {
   // Reset Toggles
   store.isRecording = false;
   if (store.els.recordBtn) {
-    store.els.recordBtn.textContent = '🔴 Start Rec';
+    store.els.recordBtn.textContent = 'Start recording';
     store.els.recordBtn.className = '';
   }
 
   store.isLearning = false;
   if (store.els.learnBtn) {
-    store.els.learnBtn.textContent = '📘 Start Learning';
+    store.els.learnBtn.textContent = 'Start learning';
     store.els.learnBtn.className = '';
   }
 
@@ -298,7 +308,7 @@ function wireEvents() {
   store.stopRecording = (why) => {
     if (!store.isRecording) return;
     store.isRecording = false;
-    E.recordBtn.textContent = '🔴 Start Rec';
+    E.recordBtn.textContent = 'Start recording';
     E.recordBtn.className = '';
     if (why) toast(why);
 
@@ -314,7 +324,7 @@ function wireEvents() {
     store.recordedData = [];
     store.isRecording = true;
     resetReps();   // the live count then covers exactly the recording
-    E.recordBtn.textContent = '⬛ Stop & Save';
+    E.recordBtn.textContent = 'Stop and save';
     E.recordBtn.className = 'active-red';
     toast('Recording started...');
   });
@@ -325,13 +335,13 @@ function wireEvents() {
       // Start
       store.learningData = [];
       store.isLearning = true;
-      E.learnBtn.textContent = '⬛ End Learning';
+      E.learnBtn.textContent = 'End learning';
       E.learnBtn.className = 'active-blue';
       toast('Learning... perform the move.');
     } else {
       // Stop
       store.isLearning = false;
-      E.learnBtn.textContent = '📘 Start Learning';
+      E.learnBtn.textContent = 'Start learning';
       E.learnBtn.className = '';
 
       if (store.learningData.length > 30) {
@@ -446,6 +456,7 @@ function wireEvents() {
       store.detector = null;
       busy(false);
       keepScreenOn(false);
+      showRepCounter(false);   // back to the home screen (the analysis opens over it)
     }
   });
 
@@ -520,6 +531,7 @@ function gpuName() {
   initRepCounterUI();
   initWorkoutUI();
   initWorkoutView();
+  initHome();
   store.calibration = loadCalibration();   // the last calibration in this browser (recalibrate for another person)
   initAnalysis(); // Bind analysis UI events
   initKeyboardShortcuts(); // Initialize keyboard shortcuts
@@ -549,5 +561,5 @@ function gpuName() {
   }
 
   if (store.els.statusMsg) store.els.statusMsg.textContent = "Ready.";
-  toast('Ready');
+
 })();

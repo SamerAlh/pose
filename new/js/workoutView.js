@@ -42,7 +42,10 @@ export function initWorkoutView() {
     close: byId('workoutClose'), open: byId('workoutBtn'),
   };
   if (!el.overlay) { el = null; return; }
-  el.close.addEventListener('click', () => { el.overlay.style.display = 'none'; });
+  el.close.addEventListener('click', () => {
+    el.overlay.style.display = 'none';
+    window.dispatchEvent(new Event('workoutclosed'));   // the home screen shows the log's new state
+  });
   el.now.addEventListener('click', () => { tab = 'now'; render(); });
   el.history.addEventListener('click', () => { tab = 'history'; render(); });
   el.open?.addEventListener('click', () => openWorkout('now'));
@@ -65,6 +68,7 @@ export function initWorkoutView() {
     }
     log.chooseProfile(id);
     render();
+    window.dispatchEvent(new Event('traininglogchange'));
   });
 }
 

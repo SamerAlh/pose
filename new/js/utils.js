@@ -198,7 +198,7 @@ export function animateValue(start, end, duration, callback) {
 export async function copyToClipboard(text) {
     try {
         await navigator.clipboard.writeText(text);
-        toast('📋 Copied to clipboard');
+        toast("Copied to clipboard");
         return true;
     } catch (err) {
         console.error('Copy failed:', err);
