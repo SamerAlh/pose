@@ -12,7 +12,8 @@ import {
 
 import { listCameras, startCamera, startFile, stopMedia } from './camera.js';
 import { initPoseDetector, detectPoseLoop, clearSetupChecks, startCalibration, cancelCalibration, resetView } from './pose.js';
-import { loadCalibration } from './calibration.js';
+import { resetPlaneCalibration } from './angles.js';
+import { useProfileCalibration, resetWho } from './who.js';
 import { initGraphBG, renderGraph } from './graph.js';
 import { learnTemplateFromRows } from './template.js';
 import { initAnalysis, loadCsvFile, showAnalysis } from './analysis.js';
@@ -218,6 +219,7 @@ async function startCameraFlow() {
     resetReps();
     showRepCounter(true);
     store.cameraStartedAt = Date.now();   // sets saved from now on are this camera session's (summary on Stop)
+    resetWho();   // look again who stands in front of the camera
 
     if (!store.isRunning) {
       store.isRunning = true;
@@ -532,7 +534,10 @@ function gpuName() {
   initWorkoutUI();
   initWorkoutView();
   initHome();
-  store.calibration = loadCalibration();   // the last calibration in this browser (recalibrate for another person)
+  // the calibration of the person training (each person has their own), again whenever someone else trains
+  const ownCalibration = () => useProfileCalibration().then((changed) => { if (changed) { resetPlaneCalibration(); resetView(); } }).catch(() => {});
+  await ownCalibration();
+  window.addEventListener('traininglogchange', ownCalibration);
   initAnalysis(); // Bind analysis UI events
   initKeyboardShortcuts(); // Initialize keyboard shortcuts
 

@@ -79,6 +79,54 @@ export function calibrateStanding(poses, { minScore = 0.5 } = {}) {
   return { wFront, spread, lengths, frames: ratios.length, ok: ratios.length >= 15 && spread < 0.1 };
 }
 
+// ---- the person's proportions: whose body is this ----
+// A calibration holds the limb segments' lengths relative to the trunk and the width ratio: a few numbers that differ
+// from person to person (by about 5% each) and stay the same for one person. They tell the people who use one device
+// apart well enough to suggest who is training (never to decide it: bench/who-bench.js has the numbers).
+const PARTS = {
+  upperArm: ['left_shoulder-left_elbow', 'right_shoulder-right_elbow'], forearm: ['left_elbow-left_wrist', 'right_elbow-right_wrist'],
+  thigh: ['left_hip-left_knee', 'right_hip-right_knee'], shank: ['left_knee-left_ankle', 'right_knee-right_ankle'],
+};
+
+/** A person's proportions from a calibration: { upperArm, forearm, thigh, shank } (left and right averaged, relative
+ *  to the trunk length) and width (shoulders + hips over the trunk). Null without a calibration. */
+export function proportions(cal) {
+  if (!cal) return null;
+  const out = {};
+  for (const [name, keys] of Object.entries(PARTS)) {
+    const v = keys.map((k) => cal.lengths?.[k]).filter((x) => x > 0);
+    if (v.length) out[name] = v.reduce((a, b) => a + b, 0) / v.length;
+  }
+  if (cal.wFront > 0) out.width = cal.wFront;
+  return out;
+}
+
+/** How different two sets of proportions are: the RMS relative difference over the parts both have (0.05 = 5%);
+ *  NaN with fewer than four parts in common. */
+export function proportionGap(a, b) {
+  let sum = 0, n = 0;
+  for (const k of Object.keys(a ?? {})) {
+    if (!(a[k] > 0) || !(b?.[k] > 0)) continue;
+    sum += ((a[k] - b[k]) / (0.5 * (a[k] + b[k]))) ** 2;
+    n++;
+  }
+  return n >= 4 ? Math.sqrt(sum / n) : NaN;
+}
+
+/**
+ * Who a calibration looks like among people ([{ id, name, calibration }], those without a calibration are left out):
+ * { best, gap, next, sure }. sure: the best one is close (within maxGap) and clearly closer than the next one (by
+ * margin), or is the only calibrated person and close.
+ */
+export function whoIs(cal, people, { maxGap = 0.045, margin = 0.03 } = {}) {
+  const me = proportions(cal);
+  const ranked = people.map((p) => ({ person: p, gap: proportionGap(me, proportions(p.calibration)) }))
+    .filter((r) => Number.isFinite(r.gap)).sort((a, b) => a.gap - b.gap);
+  const [first, second] = ranked;
+  if (!first) return { best: null, gap: NaN, next: NaN, sure: false };
+  return { best: first.person, gap: first.gap, next: second?.gap ?? NaN, sure: first.gap <= maxGap && (!second || second.gap - first.gap >= margin) };
+}
+
 /** The calibration remembered in this browser, or null. */
 export function loadCalibration() {
   try {

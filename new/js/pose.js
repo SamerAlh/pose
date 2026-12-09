@@ -11,7 +11,8 @@ import { updateRPPG } from './rppg.js';
 import { frameId, frameTime } from './frameClock.js';
 import { makeRow } from './csv.js';
 import { poseQuality, summarizeQuality, setupChecks, bodyYaw } from './quality.js';
-import { createViewTracker, viewCorrection, calibrateStanding, saveCalibration } from './calibration.js';
+import { createViewTracker, viewCorrection, calibrateStanding } from './calibration.js';
+import { keepCalibration, lookingWho, noteStanding } from './who.js';
 import { noteRepFrame, renderRepCounter } from './repCounterUI.js';
 
 const RECENT_MS = 8000;
@@ -118,6 +119,8 @@ async function detectFrame(v, tFrame, tVideo, now) {
     setupLog.push({ ms: now, quality });
     store.view = viewCorrection(viewTracker.update(tFrame, pose, cal), store.planeMode || 'side', cal, quality?.size);
     if (store.calibrating) noteCalibrationFrame(pose, quality, now);
+    // someone standing straight, facing the camera: whose proportions are these (who.js)?
+    else if (store.isCamera && lookingWho() && !calibrationProblem(pose, quality, null)) noteStanding(pose);
 
     if (pose) { store.lastPose = pose; store.lastGoodMs = now; }
     else if (!store.lastPose || now - (store.lastGoodMs ?? 0) > store.HOLD_MS) { store.lastPose = null; }
@@ -366,11 +369,13 @@ function finishCalibration() {
       lengths: Object.fromEntries(Object.entries(cal.lengths).map(([k, v]) => [k, +v.toFixed(4)])),
       created: new Date().toISOString(), model: store.currentModel,
     };
-    saveCalibration(store.calibration);
     resetPlaneCalibration();
     viewTracker.reset();   // measure the view again with the person's own proportions
-    if (store.els.statusMsg) store.els.statusMsg.textContent = 'Calibrated ✓';
-    toast(`Calibrated: body width ratio ${cal.wFront.toFixed(2)} (average 1.10)`);
+    if (store.els.statusMsg) store.els.statusMsg.textContent = 'Calibrated';
+    // kept with the person training: their own proportions, used whenever they train
+    keepCalibration(store.calibration)
+      .then((who) => toast(`Calibrated ${who}`, 'ok', 5000))
+      .catch(() => toast('Calibrated (it could not be saved: kept for this visit only)', 'error', 5000));
   } else {
     const worst = Object.entries(c.problems).sort((a, b) => b[1] - a[1])[0]?.[0];
     if (store.els.statusMsg) store.els.statusMsg.textContent = 'Calibration failed';
