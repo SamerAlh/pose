@@ -5,7 +5,7 @@ import { angleConfidence } from './angles.js';
 const ANGLE_KEYS=["AL","AR","EL","ER","HL","HR","KL","KR","TL","TR"];
 // per-frame measurement quality (quality.js): body turn from facing the camera (°), share of the body inside the
 // frame, body extent as a share of the frame; and the view correction used (calibration.js: image x was divided by
-// view_c, 1 = none)
+// view_c, 1 = none or the depth correction, which redraws the limbs from their foreshortening instead)
 const QUALITY_KEYS=["yaw","in_frame","size","view_c"];
 // the keypoints behind the angles, in image pixels with their scores, so a recording can be measured again
 export const KEYPOINTS=["nose","left_shoulder","right_shoulder","left_elbow","right_elbow","left_wrist","right_wrist",

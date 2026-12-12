@@ -1,7 +1,7 @@
 // js/angles.js
 import { store } from './store.js';
 import { bodyYaw, viewOffset, projectionErrorBound } from './quality.js';
-import { stretchPose } from './calibration.js';
+import { viewPose } from './calibration.js';
 
 /**
  * Angles: 2D from pose.keypoints (x,y), in clinical conventions:
@@ -301,5 +301,5 @@ export function bodyAngles2D(pose, { sameSide = false } = {}){
 export function computeAngles(pose, view = null){
   updateDistancesAndCalibration(kpMap2D(pose));
   updatePlaneScores(view ? view.yaw : bodyYaw(pose), view?.residual);
-  return bodyAngles2D(stretchPose(pose, view?.c ?? 1));
+  return bodyAngles2D(viewPose(pose, view));
 }

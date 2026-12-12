@@ -12,13 +12,18 @@
 const JOINTS = ['A', 'E', 'H', 'K', 'T'];
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
+// free: joints that may do anything (the arms in a squat: forward, on the hips, holding a bar) and are not compared
+const ARMS = ['A', 'E'];
 export const EXERCISES = [
-  { name: 'Squat', dir: 'down', posture: 'upright', D: { K: 95, H: 85, T: 30, A: 10 }, start: { K: [0, 45] } },
-  { name: 'Lunge', dir: 'down', posture: 'upright', D: { K: 88, H: 40, T: 6 }, start: { K: [0, 45] } },
-  { name: 'Deadlift', dir: 'down', posture: 'upright', D: { H: 80, T: 62, K: 25 }, start: { K: [0, 45] } },
-  { name: 'Sit-to-stand', dir: 'up', posture: 'upright', D: { K: -85, H: -75 }, start: { K: [60, 140], H: [50, 140] } },
-  { name: 'Knee extension', dir: 'up', posture: 'upright', D: { K: -80 }, start: { K: [60, 140] } },
-  { name: 'Leg raise', dir: 'up', posture: 'upright', D: { H: 45 }, start: { K: [0, 45] } },
+  { name: 'Squat', dir: 'down', posture: 'upright', D: { K: 95, H: 85, T: 30 }, start: { K: [0, 45] }, free: ARMS },
+  { name: 'Lunge', dir: 'down', posture: 'upright', D: { K: 88, H: 40, T: 6 }, start: { K: [0, 45] }, free: ARMS },
+  { name: 'Deadlift', dir: 'down', posture: 'upright', D: { H: 80, T: 62, K: 25 }, start: { K: [0, 45] }, free: ARMS },
+  { name: 'Sit-to-stand', dir: 'up', posture: 'upright', D: { K: -85, H: -75 }, start: { K: [60, 140], H: [50, 140] }, free: ARMS },
+  { name: 'Knee extension', dir: 'up', posture: 'upright', D: { K: -80 }, start: { K: [60, 140] }, free: ARMS },
+  { name: 'Leg raise', dir: 'up', posture: 'upright', D: { H: 45 }, start: { K: [0, 45] }, free: ARMS },
+  // standing on one leg: the other knee bends (the heel to the buttock), or the knee comes up (marching)
+  { name: 'Knee curl', dir: 'up', posture: 'upright', D: { K: 95, H: 5 }, start: { K: [0, 45] }, free: ARMS },
+  { name: 'Knee raise', dir: 'up', posture: 'upright', D: { H: 90, K: 90 }, start: { K: [0, 45] }, free: ARMS },
   { name: 'Arm raise', dir: 'up', posture: 'upright', D: { A: 110 }, start: { A: [0, 60] } },
   { name: 'Shoulder press', dir: 'up', posture: 'upright', D: { A: 80, E: -80 }, start: { E: [60, 160] } },
   { name: 'Biceps curl', dir: 'up', posture: 'upright', D: { E: 120, A: 8 }, start: { E: [0, 50] } },
@@ -46,6 +51,7 @@ export function alike(fp, entry, dir = null) {
   }
   let dot = 0, nf = 0, ne = 0, seen = 0;
   for (const j of JOINTS) {
+    if (entry.free?.includes(j)) continue;
     const x = fp?.D?.[j], y = entry.D[j] ?? 0;
     if (!isNum(x)) { if (Math.abs(y) >= 30) return 0; continue; }   // a main joint of the exercise was not seen
     dot += x * y; nf += x * x; ne += y * y; seen++;

@@ -8,6 +8,7 @@
 //   - estimateView: from segment lengths changing during the movement (bones keep their length). Perspective biases
 //     it at normal distances, so the app uses the widths; kept for comparison in the bench.
 // Bench, mean range-of-motion error at 0–60° off the plane: no correction 9.4°, with the calibrated correction 1.9°.
+// Further turned, or without a calibration, the depth correction (planePose) uses how much each limb looks shortened.
 
 import { W_FRONT_DEFAULT, viewOffset, scaleErrorBound } from './quality.js';
 
@@ -28,6 +29,23 @@ const RATIO_SD = { calibrated: 0.02, average: 0.08 };
 // Perspective: in a turned view, limbs moving toward or away from the camera grow or shrink, which the stretch does
 // not undo. About 10° × sin(offset) for a body filling 60% of the frame height (bench at 3.5 m), more when closer.
 const PERSPECTIVE_DEG = 16;   // per unit of the body's share of the frame
+// Depth correction (planePose): what is left besides perspective, × sin⁶(offset): limbs pointing almost straight at
+// the camera barely shorten, so their small swings are not seen (bench: a curl filmed from the front, ~35°; knees,
+// hips and arm raises stay under ~10°)
+const DEPTH_DEG = 30;
+// planePose noise handling (bench/angles-bench.js for the angles, bench/robust-bench.js for rep counting; still
+// joints are the hard part: a limb pointing across the view barely changes length, so jitter reads as a turn):
+//   FLOOR    – soft threshold on the length estimate, × L × the segment's noise;
+//   INFLATE  – the length estimate's variance counts its value less that much jitter inflation (2 L σ each), so an
+//              estimate jitter made large does not also claim to be precise;
+//   SHRINK   – an estimate must stand out by this many SDs of its uncertainty to be kept whole (it fades as r⁴/(1+r⁴));
+//   DEAD     – uncertainty up to this share of L is left alone, so a well-seen small swing (a curl's 10° upper arm,
+//              side-on) is not flattened;
+//   LOW_CONF – segments whose noise is this many times that of confident keypoints (a hidden far side) keep the
+//              stretch alone, as before the depth correction: their lengths are too unsure to help.
+// With these, still joints jitter less than half as much as without (knees ±4–6° facing the camera, not ±12°), rep
+// counts are at least as exact as with the stretch alone from every view, and ranges of motion keep their accuracy.
+const FLOOR = 2, INFLATE = 2, SHRINK = 2, DEAD = 0.1, LOW_CONF = 1.5;
 const STORAGE_KEY = 'poseTracker.calibration';
 
 function byName(pose) {
@@ -165,19 +183,27 @@ export function planeFactor(yaw, plane) {
 }
 
 /**
- * What to do with a view estimate (yawFromWidths) for the selected plane.
+ * What to do with a view estimate (yawFromWidths, or a view tracker's, which also has the segment lengths) for the
+ * selected plane. Two corrections (bench/angles-bench.js, mean range-of-motion error):
+ *   - stretch: image x stretched by 1/cos(offset) (stretchPose); with the person's calibration, the best up to 70°
+ *     off the plane (2.0°), without it 4.6° up to 60°, and nothing beyond;
+ *   - depth: the limbs' foreshortening against their full length (planePose); 2.2° up to 60° without a calibration,
+ *     9° beyond (47° uncorrected), even facing the camera for movements toward it.
+ * The stretch is used with a calibration within its range, the depth correction otherwise once the lengths are known.
  * @param size - the body's share of the frame (quality.js), for the perspective part of the error left
- * @returns {{ plane, yaw, offset, c, corrected, residual, atEstimate, calibrated }}
- *   c: stretch factor for image x (1 = none); residual: largest joint-angle error left (°): the view over the
- *   plausible range of the turn (the width ratio's uncertainty and the estimate's noise) plus perspective;
- *   atEstimate: the same if the estimate were exact (perspective only when corrected, plus the projection error
- *   when the turn is too large to correct). Not included: the pose model's own keypoint error.
+ * @returns {{ plane, yaw, offset, c, corrected, method, lengths, residual, atEstimate, calibrated }}
+ *   c: stretch factor for image x (1 = none, also with the depth correction); method: 'stretch', 'depth' or 'none';
+ *   lengths: the segment lengths it uses; residual: largest joint-angle error left (°): for the stretch, the view over the plausible range of the turn (the width ratio's uncertainty
+ *   and the estimate's noise) plus perspective; for the depth correction, what the bench leaves at that turn (limbs
+ *   pointing almost straight at the camera barely shorten) plus perspective; atEstimate: the same if the estimate
+ *   were exact (plus the projection error when the turn is too large to correct). Not included: the pose model's own
+ *   keypoint error.
  */
 export function viewCorrection(est, plane, cal = null, size = 0.6) {
   const calibrated = cal?.wFront > 0;
-  const yaw = est?.yaw, offset = viewOffset(yaw, plane);
+  const yaw = est?.yaw, offset = viewOffset(yaw, plane), lengths = est?.lengths ?? null;
   if (!Number.isFinite(offset)) {
-    return { plane, yaw: NaN, offset: NaN, c: 1, corrected: false, residual: NaN, atEstimate: NaN, calibrated };
+    return { plane, yaw: NaN, offset: NaN, c: 1, corrected: false, method: 'none', lengths, residual: NaN, atEstimate: NaN, calibrated };
   }
   const kind = calibrated ? 'calibrated' : 'average';
   const corrected = offset >= MIN_CORRECT && offset <= MAX_CORRECT[kind];
@@ -188,10 +214,20 @@ export function viewCorrection(est, plane, cal = null, size = 0.6) {
     .map((y) => viewOffset(Math.min(90, Math.max(0, y)), plane));
   const left = (o) => scaleErrorBound(Math.cos(o / DEG) / c);
   const perspective = PERSPECTIVE_DEG * (size > 0 ? size : 0.6) * Math.sin(offset / DEG);
+  if ((!calibrated || !corrected) && lengths?.trunk > 0 && offset >= MIN_CORRECT) {
+    const left = DEPTH_DEG * Math.sin(offset / DEG) ** 6 + perspective;
+    return { plane, yaw, offset, c: 1, corrected: true, method: 'depth', lengths, calibrated, residual: left, atEstimate: left };
+  }
   return {
-    plane, yaw, offset, c, corrected, calibrated,
+    plane, yaw, offset, c, corrected, method: corrected ? 'stretch' : 'none', lengths, calibrated,
     residual: Math.max(left(offset), ...ends.map(left)) + perspective, atEstimate: left(offset) + perspective,
   };
+}
+
+/** The pose as the view correction sees it, for bodyAngles2D. */
+export function viewPose(pose, view) {
+  if (!pose || !view) return pose;
+  return view.method === 'depth' ? planePose(pose, view, view.lengths) : stretchPose(pose, view.c);
 }
 
 /**
@@ -199,29 +235,39 @@ export function viewCorrection(est, plane, cal = null, size = 0.6) {
  * short enough to follow a turn within about 1.5 s; near side-on, frames leaning forward barely change it.
  * The time base is the caller's (camera clock or video time); a jump back (a looped video) starts over.
  */
-export function createViewTracker({ windowS = 3, everyS = 0.25 } = {}) {
-  let buf = [], lastT = -Infinity, est = null;
-  const reset = () => { buf = []; lastT = -Infinity; est = null; };
+export function createViewTracker({ windowS = 3, everyS = 0.25, lengthS = 10, lengthEveryS = 1 } = {}) {
+  let buf = [], lastT = -Infinity, lastL = -Infinity, est = null, lengths = null;
+  const reset = () => { buf = []; lastT = lastL = -Infinity; est = lengths = null; };
   return {
     update(t, pose, cal) {
       if (buf.length && t < buf[buf.length - 1].t) reset();
       if (pose) buf.push({ t, pose });
-      while (buf.length && buf[0].t < t - windowS) buf.shift();
-      if (t - lastT >= everyS) { est = yawFromWidths(buf.map((e) => e.pose), cal); lastT = t; }
-      return est;
+      while (buf.length && buf[0].t < t - Math.max(windowS, lengthS)) buf.shift();
+      // until the lengths are known (about 10 frames), try every frame, so the correction starts within ~0.3 s
+      if (t - lastL >= lengthEveryS || !lengths?.trunk) { lengths = segmentLengths(buf.map((e) => e.pose)); lastL = t; }
+      if (t - lastT >= everyS) {
+        let i = buf.length;
+        while (i > 0 && buf[i - 1].t >= t - windowS) i--;
+        est = { ...yawFromWidths(buf.slice(i).map((e) => e.pose), cal), lengths };
+        lastT = t;
+      }
+      return est && { ...est, lengths };
     },
     reset,
   };
 }
 
 /** View estimate for every frame from the frames within ±halfS of it (re-estimated every stepS), for offline use. */
-export function viewOverTime(times, poses, cal, { halfS = 2, stepS = 0.25 } = {}) {
+export function viewOverTime(times, poses, cal, { halfS = 2, stepS = 0.25, lengthHalfS = 5 } = {}) {
   const n = times.length, out = new Array(n).fill(null);
-  let lo = 0, hi = 0, i = 0;
+  let lo = 0, hi = 0, i = 0, lo2 = 0, hi2 = 0, lengths = null, lastL = -Infinity;
   for (let centre = times[0]; i < n; centre += stepS) {
     while (lo < n && times[lo] < centre - halfS) lo++;
     while (hi < n && times[hi] <= centre + halfS) hi++;
-    const est = yawFromWidths(poses.slice(lo, hi).filter(Boolean), cal);
+    while (lo2 < n && times[lo2] < centre - lengthHalfS) lo2++;
+    while (hi2 < n && times[hi2] <= centre + lengthHalfS) hi2++;
+    if (centre - lastL >= 1) { lengths = segmentLengths(poses.slice(lo2, hi2).filter(Boolean)); lastL = centre; }
+    const est = { ...yawFromWidths(poses.slice(lo, hi).filter(Boolean), cal), lengths };
     while (i < n && times[i] < centre + stepS / 2) out[i++] = est;
   }
   return out;
@@ -268,6 +314,158 @@ export function estimateView(poses, { minScore = 0.5, minFrames = 20 } = {}) {
   // d(offset)/dk = 1 / (2k·sqrt(k − 1)), in degrees
   const se = k > 1 ? seK / (2 * k * Math.sqrt(k - 1)) * DEG : NaN;
   return { c, offset, se, ok: k > 1 && se < 5, segments: used, frames: n };
+}
+
+// ---- limbs turned toward the camera: depth from foreshortening ----
+const SIDES = ['left', 'right'];
+const segKey = (p, q) => `${p}-${q}`;
+
+/**
+ * Each segment's full length in pixels, as seen when it lies across the view (standing, limbs straight down): the
+ * median of the frames where it looks longest (within 8% of its 95th percentile), so jitter does not inflate it.
+ * Keys as in calibrateStanding's lengths, plus 'trunk' (hip midpoint to shoulder midpoint).
+ */
+export function segmentLengths(poses, { minScore = 0.3 } = {}) {
+  const len = {};
+  const add = (k, v) => { if (v > 1) (len[k] ??= []).push(v); };
+  for (const pose of poses) {
+    const m = byName(pose);
+    SEGMENTS.forEach(([p, q]) => {
+      const A = m[p], B = m[q];
+      if (A && B && A.score >= minScore && B.score >= minScore) add(segKey(p, q), Math.hypot(B.x - A.x, B.y - A.y));
+    });
+    const t = trunkVector(m, minScore);
+    if (t) add('trunk', Math.hypot(t.x, t.y));
+    for (const s of SIDES) {   // each side's own trunk line: how near that side is to the camera
+      const A = m[`${s}_shoulder`], B = m[`${s}_hip`];
+      if (A && B && A.score >= minScore && B.score >= minScore) add(s, Math.hypot(B.x - A.x, B.y - A.y));
+    }
+  }
+  const near = len.left?.length >= 10 && len.right?.length >= 10 ? quantile(len.left, 0.5) / quantile(len.right, 0.5) : 1;
+  delete len.left; delete len.right;
+  const out = {};
+  for (const [k, v] of Object.entries(len)) {
+    if (v.length < 10) continue;
+    const top = quantile(v, 0.95);
+    out[k] = quantile(v.filter((x) => x >= 0.92 * top), 0.5);
+  }
+  // a limb brought toward the camera looks longer (perspective), which would read as a bend when it is straight:
+  // left and right are about equally long once scaled for the side nearer the camera, and a length too short errs
+  // the harmless way (straight reads straight)
+  for (const k of Object.keys(out)) {
+    const other = k.replaceAll('left_', 'RIGHT_').replaceAll('right_', 'left_').replaceAll('RIGHT_', 'right_');
+    const o = out[other] * (k.startsWith('left_') ? near : 1 / near);
+    if (k !== other && o > 0.85 * out[k] && o < out[k]) out[k] = o;
+  }
+  return out;
+}
+
+function trunkVector(m, minScore) {
+  const k = ['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'].map((n) => m[n]);
+  if (!k.every((p) => p && p.score >= minScore)) return null;
+  const [ls, rs, lh, rh] = k;
+  return { x: (ls.x + rs.x - lh.x - rh.x) / 2, y: (ls.y + rs.y - lh.y - rh.y) / 2 };
+}
+
+/**
+ * The pose redrawn in the movement plane, for bodyAngles2D, from two estimates of each segment's in-plane horizontal
+ * part h (its vertical part is the image's, with a level camera):
+ *   - stretch: image x / c, as stretchPose; noise grows as 1/c, useless when the plane faces the camera edge-on;
+ *   - length:  |h| = √(L² − dy²) with L the segment's full length; exact for any turn of a vertical plane, but noisy
+ *     when the segment is nearly vertical (its length then barely changes) and blind to the sign.
+ * They are weighted by their expected noise; the length one has the jitter's share taken off (FLOOR, INFLATE), and the
+ * result fades toward straight across the view unless it stands out from its uncertainty (SHRINK, DEAD), so a still
+ * limb seen edge-on stays still instead of jumping with the jitter.
+ * The sign comes from the image when it shows it, else from the body: the trunk, thigh and upper arm swing forward
+ * (or outward, for the front plane), the elbow bends forward, the knee bends back (a foot on the ground puts the
+ * ankle behind the knee).
+ * Not modelled: perspective (a limb brought toward the camera looks longer) and a camera that looks up or down.
+ * @param view - viewCorrection result (plane, offset)
+ * @param lengths - segmentLengths
+ * @param noise - a segment's noise along each image axis relative to the trunk length (1 SD), for confident keypoints;
+ *   it grows as their scores drop (hidden ones jitter more)
+ */
+export function planePose(pose, view, lengths, { noise = 0.03, minScore = 0.3 } = {}) {
+  const m = byName(pose);
+  const offset = view?.offset;
+  if (!pose || !Number.isFinite(offset) || !(lengths?.trunk > 0)) return pose;
+  const plane = view.plane === 'front' || (view.plane === 'auto' && view.yaw < 45) ? 'front' : 'side';
+  const c = Math.cos(Math.min(90, Math.max(0, offset)) / DEG);
+  const ok = (k) => k && k.score >= minScore;
+  // image direction of the plane's positive horizontal axis: forward (side plane) or the body's left (front plane)
+  let dir = 1;
+  if (plane === 'side') {
+    const ls = m.left_shoulder, rs = m.right_shoulder;
+    if (ok(m.nose) && ok(ls) && ok(rs)) dir = Math.sign(m.nose.x - (ls.x + rs.x) / 2) || 1;
+  } else if (ok(m.left_shoulder) && ok(m.right_shoulder)) {
+    dir = Math.sign(m.left_shoulder.x - m.right_shoulder.x) || 1;
+  }
+  // signed angle from straight down (degrees) of a horizontal part h and an image vertical part dy (down +)
+  const down = (h, dy) => Math.atan2(h, dy) * DEG;
+  // h for one segment; prior(hMag, dy) → sign when the image does not show it (0: no preference)
+  const unit = noise * lengths.trunk;
+  const horiz = (vx, vy, L, sigma, prior) => {
+    const hs = c > 0.02 ? dir * vx / c : NaN, varS = (sigma / Math.max(c, 0.02)) ** 2;
+    if (sigma > LOW_CONF * unit) return c >= 0.5 ? hs : dir * vx;
+    // jitter alone makes a limb hanging straight down look turned by 15–20°: a soft threshold removes that and fades
+    // out for clear turns (x³ / (x² + τ²) ≈ x once x ≫ τ); one pointing up is mid-movement and keeps its value
+    const x = Math.max(0, L * L - vy * vy), tau = FLOOR * L * sigma;
+    const hl = x > 0 ? Math.sqrt(x * x * x / (x * x + tau * tau)) : 0;
+    const varL = (vy * vy + L * L) * sigma * sigma / Math.max(hl * hl - INFLATE * 2 * L * sigma, (0.15 * L) ** 2);
+    const sign = Number.isFinite(hs) && Math.abs(hs) > 3 * Math.sqrt(varS) ? Math.sign(hs) : prior(hl, vy);
+    const l = sign * hl;
+    const h = Number.isFinite(hs) ? (hs / varS + l / varL) / (1 / varS + 1 / varL) : l;
+    // a limb hanging down: what does not stand out from its own uncertainty fades toward straight down, its rest
+    // (one pointing up is mid-movement, where no such rest is likely)
+    const v = (Number.isFinite(hs) ? 1 / (1 / varS + 1 / varL) : varL) - (DEAD * L) ** 2;
+    if (!(v > 0) || vy <= 0) return h;
+    const r2 = h * h / (SHRINK * SHRINK * v), q = r2 * r2;
+    return h * q / (1 + q);
+  };
+  const vec = (A, B) => (ok(A) && ok(B) ? { x: B.x - A.x, y: B.y - A.y, sigma: unit * Math.min(3, 0.9 / Math.min(A.score, B.score)) } : null);
+  const out = [];
+  const put = (name, x, y, score) => out.push({ name, x, y, score });
+  // the trunk, shared by both sides
+  const tv = trunkVector(m, minScore), Lt = lengths.trunk;
+  const tSigma = unit * Math.min(3, 0.9 / Math.min(...['left_shoulder', 'right_shoulder', 'left_hip', 'right_hip'].map((n) => m[n]?.score ?? 1)));
+  // the trunk leans forward (side plane); sideways (front plane) it rarely leans, and noise must not make it
+  const trunk = tv && Lt ? { h: horiz(tv.x, tv.y, Lt, tSigma, () => (plane === 'side' ? 1 : 0)), y: tv.y } : null;
+  const ankles = SIDES.map((s) => m[`${s}_ankle`]).filter(ok);
+  const lowest = ankles.length ? Math.max(...ankles.map((a) => a.y)) : NaN;
+  for (const s of SIDES) {
+    const k = (n) => m[`${s}_${n}`];
+    const out1 = plane === 'front' ? (s === 'left' ? 1 : -1) : 1;   // swing direction of the first segment
+    const hip = k('hip'), sh = k('shoulder');
+    const base = ok(hip) ? { x: 0, y: hip.y } : null;
+    if (base) put(`${s}_hip`, base.x, base.y, hip.score);
+    const shoulder = base && trunk && ok(sh) ? { x: base.x + trunk.h, y: base.y + trunk.y } : null;
+    if (shoulder) put(`${s}_shoulder`, shoulder.x, shoulder.y, sh.score);
+    // a two-segment chain from a placed joint: first segment by its prior, second by the hinge rule
+    const chain = (from, p, q, r, bendBack) => {
+      if (!from) return;
+      const v1 = vec(k(p), k(q)), L1 = lengths[segKey(`${s}_${p}`, `${s}_${q}`)];
+      if (!v1 || !L1) return;
+      const h1 = horiz(v1.x, v1.y, L1, v1.sigma, () => out1);
+      const P = { x: from.x + h1, y: from.y + v1.y };
+      put(`${s}_${q}`, P.x, P.y, k(q).score);
+      const v2 = vec(k(q), k(r)), L2 = lengths[segKey(`${s}_${q}`, `${s}_${r}`)];
+      if (!v2 || !L2) return;
+      const a1 = down(h1, v1.y);
+      const h2 = horiz(v2.x, v2.y, L2, v2.sigma, (hl, vy) => {
+        if (plane === 'front') return out1;
+        const a2 = Math.abs(down(hl, vy));
+        if (bendBack) {   // knee: the shank swings back from the thigh; a foot on the ground means it surely does
+          const planted = Number.isFinite(lowest) && lowest - k(r).y < 0.15 * L2;
+          return planted || a2 > a1 ? -1 : 1;
+        }
+        return 1;   // elbow: the forearm swings forward from the upper arm, whichever way that points
+      });
+      put(`${s}_${r}`, P.x + h2, P.y + v2.y, k(r).score);
+    };
+    chain(base, 'hip', 'knee', 'ankle', true);
+    chain(shoulder, 'shoulder', 'elbow', 'wrist', false);
+  }
+  return { ...pose, keypoints: out };
 }
 
 /** The pose with image x stretched by 1/c, so angles in the measured plane are seen as if straight on. */

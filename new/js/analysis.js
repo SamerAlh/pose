@@ -13,7 +13,7 @@ import { downloadCSVData, poseFromRow } from './csv.js';
 import { downloadFile } from './utils.js';
 import { viewOffset, projectionErrorBound } from './quality.js';
 import { bodyAngles2D } from './angles.js';
-import { viewOverTime, viewCorrection, stretchPose } from './calibration.js';
+import { viewOverTime, viewCorrection, viewPose } from './calibration.js';
 import { countReps } from './repCounter.js';
 import { renderTempoBox } from './tempoView.js';
 
@@ -144,17 +144,19 @@ function remeasure(rows, meta) {
   const poses = rows.map(poseFromRow), plane = meta.plane || 'side';
   const cal = meta.calibration?.wFront > 0 ? meta.calibration : null;
   const views = viewOverTime(rows.map((r) => r.t), poses, cal);
-  let corrected = 0;
+  let corrected = 0, depth = 0;
   rows.forEach((r, i) => {
     const v = viewCorrection(views[i], plane, cal, r.size);
-    const a = poses[i] ? bodyAngles2D(stretchPose(poses[i], v.c)) : null;
+    const a = poses[i] ? bodyAngles2D(viewPose(poses[i], v)) : null;
     for (const k of KEYS) r[k] = a && isNum(a[k]) ? a[k] : NaN;
     Object.assign(r, {
       view_c: poses[i] ? v.c : NaN, view_yaw: v.yaw, view_offset: v.offset, view_residual: v.residual, view_corrected: v.corrected,
     });
     if (poses[i] && v.corrected) corrected++;
+    if (poses[i] && v.method === 'depth') depth++;
   });
-  return `Angles measured from the recorded keypoints${corrected ? `, corrected for the camera view (${cal ? 'calibrated' : 'average body proportions'})` : ''}.`;
+  const how = depth > corrected / 2 ? 'from how much the limbs look shortened' : cal ? 'calibrated' : 'average body proportions';
+  return `Angles measured from the recorded keypoints${corrected ? `, corrected for the camera view (${how})` : ''}.`;
 }
 
 function toEngineInput(rows) {
