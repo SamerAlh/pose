@@ -332,14 +332,15 @@ function counterCheck(counted, result) {
   const exercises = counted.exercises?.length > 1
     ? ` in ${counted.exercises.length} exercises: ${counted.exercises.map((e) => `${e.n} (${e.label}) ${e.total}`).join(', ')}` : '';
   let text = `Live rep counter: ${counted.total} rep${counted.total === 1 ? '' : 's'}${exercises || sets}`;
-  const missed = counted.missed ?? [];
-  if (missed.length) {
+  // every rep of an exercise counts; those that were not full, and why
+  const notFull = counted.notFull ?? [];
+  if (notFull.length) {
     const why = new Map();
-    for (const m of missed) why.set(m.cue, (why.get(m.cue) ?? 0) + 1);
-    text += `; ${missed.length} not counted (${[...why].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', ')})`;
+    for (const m of notFull) why.set(m.cue, (why.get(m.cue) ?? 0) + 1);
+    text += `; ${notFull.length} not full (${[...why].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', ')})`;
   }
-  // the timing analysis counts every movement, the live counter only those matching their exercise
-  if (!ok.length || missed.length || counted.exercises?.length > 1) return { text: `${text}.`, cls: 'analysis-note' };
+  // the timing analysis counts every movement, the live counter those of its exercises
+  if (!ok.length || counted.exercises?.length > 1) return { text: `${text}.`, cls: 'analysis-note' };
   const engine = ok.reduce((a, s) => a + (s.inner.find((l) => l.anchors)?.count ?? s.count), 0);
   return counted.total === engine
     ? { text: `${text}, the same as this analysis.`, cls: 'analysis-note' }

@@ -51,8 +51,11 @@ export function summarize(sets) {
     repsAtTop: sets.filter((s, i) => kgs[i] === top).map((s) => s.count),
     volumeKg: sum(sets.map((s, i) => s.count * kgs[i])),
     best1rm: Math.max(0, ...sets.map((s, i) => oneRepMax(kgs[i], s.count)).filter(isNum)),
+    // reps not in full: counted and graded not full (cues), or, in sets saved before every rep counted, movements
+    // not counted (missed: those sets' attempts were count + missed)
     missed: sum(sets.map((s) => s.missed?.length ?? 0)),
-    cues: sets.flatMap((s) => s.missed ?? []),
+    notFull: sum(sets.map((s) => s.cues?.length ?? 0)),
+    cues: sets.flatMap((s) => [...(s.missed ?? []), ...(s.cues ?? [])]),
     range: median(sets.map((s) => s.depth?.deg)),
     joint: sets.find((s) => s.depth)?.depth.joint ?? null,
     out: median(sets.map((s) => s.tempo?.out)),
@@ -111,20 +114,24 @@ export function records(now, history, unit) {
 }
 
 /** At most two suggestions for next time, each with its reason. before: the last workout's summary (or null). */
+// reps not in full and all reps tried, in sets of both kinds (see summarize)
+const notInFull = (s) => s.missed + (s.notFull ?? 0);
+const attemptsOf = (s) => s.reps + s.missed;
+
 export function suggestions(now, before, unit) {
   const out = [];
-  const attempts = now.reps + now.missed;
-  if (now.missed >= 2 && now.missed / attempts >= 0.2) {
+  const bad = notInFull(now), attempts = attemptsOf(now);
+  if (bad >= 2 && bad / attempts >= 0.2) {
     const tally = new Map();
     for (const c of now.cues) tally.set(c, (tally.get(c) ?? 0) + 1);
     const top = [...tally].sort((a, b) => b[1] - a[1])[0]?.[0];
-    out.push(`${now.missed} of ${attempts} reps did not count${top ? ` (mostly "${top}")` : ''}: keep this ${now.topKg > 0 ? 'weight' : 'level'} until every rep is full.`);
+    out.push(`${bad} of ${attempts} reps were not full${top ? ` (mostly "${top}")` : ''}: keep this ${now.topKg > 0 ? 'weight' : 'level'} until every rep is full.`);
   }
   if (now.sets >= 2 && now.counts[0] >= 4 && now.counts[now.counts.length - 1] <= 0.7 * now.counts[0]) {
     out.push(`Reps fell from ${now.counts[0]} to ${now.counts[now.counts.length - 1]} over the sets: rest longer between sets, or stay here next time.`);
   }
   if (out.length) return out.slice(0, 2);
-  const clean = now.missed === 0;
+  const clean = bad === 0;
   if (!before) {
     out.push(`First time logged: next time aim for the same ${now.topKg > 0 ? 'weight' : 'sets'} with one more rep.`);
   } else if (clean && now.topKg > 0 && Math.abs(now.topKg - before.topKg) <= 0.01 && sum(now.repsAtTop) >= sum(before.repsAtTop)
@@ -155,10 +162,10 @@ export function workoutsOf(sets) {
  */
 export function nextTarget(last, unit, hard = false) {
   if (!last || !last.sets) return null;
-  const goal = Math.max(...last.repsAtTop), kg = last.topKg, attempts = last.reps + last.missed;
+  const goal = Math.max(...last.repsAtTop), kg = last.topKg, bad = notInFull(last), attempts = attemptsOf(last);
   const step = unit === 'lb' ? STEP.lb * KG_PER_LB : STEP.kg;
   const base = { sets: last.sets, reps: goal, kg };
-  if (last.missed >= 2 && last.missed / attempts >= 0.2) return { ...base, why: 'every rep in full first' };
+  if (bad >= 2 && bad / attempts >= 0.2) return { ...base, why: 'every rep in full first' };
   if (Math.min(...last.counts) < goal || last.repsAtTop.length < last.sets) {
     return { ...base, why: last.sets > 1 ? `finish all ${last.sets} sets` : 'same again' };
   }

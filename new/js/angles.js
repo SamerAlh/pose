@@ -287,7 +287,10 @@ export function bodyAngles2D(pose, { sameSide = false } = {}){
     out[`K${S}`] = ok3(m, `${s}_hip`, `${s}_knee`, `${s}_ankle`) ? flexFromInternal(internalAngle2D(k('hip'), k('knee'), k('ankle'))) : NaN;
     // hip flexion: thigh against the trunk axis; shoulder elevation: upper arm against the trunk axis pointing down
     out[`H${S}`] = axis && ok2(m, `${s}_hip`, `${s}_knee`) ? flexFromInternal(between(axis, sub(k('knee'), k('hip')))) : NaN;
-    out[`A${S}`] = axis && ok2(m, `${s}_shoulder`, `${s}_elbow`) ? between(sub(k('elbow'), k('shoulder')), { x: -axis.x, y: -axis.y }) : NaN;
+    // with no hip in view (a close framing for an arm exercise) the arm is measured against straight down, as if the
+    // trunk were upright; the trunk itself stays unknown
+    const armRef = axis ? { x: -axis.x, y: -axis.y } : { x: 0, y: 1 };
+    out[`A${S}`] = ok2(m, `${s}_shoulder`, `${s}_elbow`) ? between(sub(k('elbow'), k('shoulder')), armRef) : NaN;
     // trunk inclination from vertical (image y points down)
     out[`T${S}`] = axis ? between(axis, { x: 0, y: -1 }) : NaN;
   }

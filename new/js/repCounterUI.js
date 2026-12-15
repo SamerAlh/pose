@@ -3,8 +3,9 @@
 // parts that move) and the set are shown over the video; under it the reps of the set in a ring that fills towards
 // the target, what the coach says ("3 to go", "Go lower", "Set 2 done", the rest time), and the last rep in three
 // numbers: its pace against the set's average, its range against the first reps, its tempo (down and up).
-// A movement that did not count says why ("Go lower · knee 70°, aim 95°"); a counted rep that is getting shallower
-// than the first reps gets a tip; with a target tempo set, a rep that rushes a phase still counts and gets a tip.
+// Every rep of the exercise counts; one that was not full says why ("Go lower · knee 70°, aim 95°"), one the camera
+// did not see well enough to grade says so; a rep that is getting shallower than the first reps gets a tip; with a
+// target tempo set, a rep that rushes a phase gets a tip.
 // Details: a plot of the set, each rep's range against the first reps (the line a rep must reach is drawn) and its
 // time against the average. Counts, names, tips and the set's result can be spoken (liveCoach.js has the words).
 // Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js).
@@ -25,7 +26,7 @@ const JOINT = {
   KL: 'left knee', KR: 'right knee', TL: 'trunk', TR: 'trunk',
 };
 const PART = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
-const NOTE_SHOWN = 4;   // s a "not counted" note, a tip or a tempo note stays up
+const NOTE_SHOWN = 4;   // s a "not full" note, a tip or a tempo note stays up
 const VOICE_KEY = 'poseTracker.repVoice';
 const RING = 2 * Math.PI * 52;   // the ring's circumference (r = 52 in its viewBox)
 const POSE_PARTS = new Set(['nose', 'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow', 'left_wrist',
@@ -176,17 +177,12 @@ async function handleEvent(ev) {
   if (ev.kind === 'tempo') { noteTempo(ev); return; }
   if (ev.kind === 'set') {
     // the set card (saved on this device; camera only), then what the coach says of the set
-    rested = { exercise: ev.exercise, setNo: ev.set, count: ev.count, t: ev.end };
+    rested = { exercise: ev.exercise, setNo: ev.set, count: ev.count, full: ev.full, t: ev.end };
     const slot = known.get(ev.exercise);
     words = { ...setLine(slot?.ctx ?? null, rested), set: true };
     if (voice) speak(words.say);
     await noteSetDone(ev, usualDirection(dirs.get(ev.exercise) ?? []));
     await refresh(ev.exercise);   // today's sets now include this one; a name may have been found from the whole set
-    return;
-  }
-  if (ev.kind === 'miss') {
-    if (voice) speak(ev.cue);
-    flash('missed');
     return;
   }
   noteWorkoutRep(ev);
@@ -198,10 +194,11 @@ async function handleEvent(ev) {
   words = repLine(slot?.ctx ?? null, { count: n, setNo: ev.set });
   shownKey = '';
   if (!voice) return;
-  // the exercise by its name when it starts (or comes back), the count, then the tip or the coach's words
+  // the exercise by its name when it starts (or comes back), the count, then what kept the rep from being full, the
+  // tip or the coach's words
   const name = slot?.entry?.name && !slot.entry.ask ? slot.entry.name : '';
   const lead = first || ev.newExercise || ev.backTo ? (name ? `${name}. ` : ev.newExercise ? 'New exercise. ' : ev.backTo ? `Exercise ${ev.exercise} again. ` : '') : '';
-  const after = ev.tip ?? words.say;
+  const after = ev.cue ?? ev.tip ?? words.say;
   speak(`${lead}${n}${after ? `. ${after}` : ''}`);
 }
 
@@ -241,8 +238,8 @@ const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 // "knee 70°, aim 95°"
 function missText(m) {
   const part = PART[m.joint] ?? '';
-  if (m.fault === 'still') return `${part} moved ${deg(Math.abs(m.value))}`;
-  const aim = m.fault === 'return' ? 'start' : m.fault === 'back' ? 'usual' : m.drift ? 'first reps' : 'aim';
+  if (m.grade === 'still') return `${part} moved ${deg(Math.abs(m.value))}`;
+  const aim = m.grade === 'return' ? 'start' : m.grade === 'back' ? 'usual' : m.drift ? 'first reps' : 'aim';
   return `${part} ${deg(m.value)}, ${aim} ${deg(m.target)}`;
 }
 
@@ -260,13 +257,13 @@ export function renderRepCounter() {
     if (!active && done) label += ' done';
   }
   const exercise = s.exercise ? (nameOf(slot) || `Exercise ${s.exercise}${s.label ? ` · ${s.label}` : ''}`) : '';
-  // what the coach says: a movement that did not count, a tip on a counted rep, a tempo tip, else the set's progress
-  const missed = s.miss && s.t - s.miss.t < NOTE_SHOWN && (!s.last || s.miss.t > s.last.t) ? s.miss : null;
+  // what the coach says: what kept the last rep from being full, a tip on it, a tempo tip, else the set's progress
+  const graded = active && s.last?.cue && s.t - s.last.t < NOTE_SHOWN ? s.last : null;
   const tipNow = tip && s.t - tip.t < NOTE_SHOWN ? tip : null;
   const tNote = tempoNote && s.t - tempoNote.t < NOTE_SHOWN ? tempoNote : null;
   let main = '', sub = '', note = '', tone = '';
-  if (missed) {
-    main = missed.cue; sub = `Not counted · ${missText(missed)}`; note = `Not counted: ${missed.cue}`; tone = 'bad';
+  if (graded) {
+    main = graded.cue; sub = `Counted, not full · ${missText(graded)}`; note = `Rep ${graded.n} not full: ${graded.cue}`; tone = 'warn';
   } else if (tipNow) {
     main = tipNow.cue; tone = 'warn';
     sub = `Counted, but less than your first reps: ${PART[tipNow.vs.joint]} ${deg(tipNow.vs.far)}, first ${deg(tipNow.vs.first.far)}`;
@@ -318,6 +315,7 @@ export function renderRepCounter() {
     if (active && r) {
       if (Number.isFinite(r.duration)) parts.push(`${r.duration.toFixed(1)} s`);
       if (r.key) parts.push(`${JOINT[r.key] ?? r.key} ${deg(r.from)} → ${deg(r.to)}`);
+      if (r.unclear && !r.cue) parts.push('not seen clearly enough to grade');
     }
     el.detail.textContent = parts.length ? `Last rep: ${parts.join(' · ')}` : '';
     if (el.tempo) {
@@ -399,7 +397,7 @@ function drawPlot(tr) {
     const avg = mean(have), slow = reps.reduce((a, r) => (Number.isFinite(r.duration) && (!a || r.duration > a.duration) ? r : a), null);
     notes.push(`Pace: ${avg.toFixed(1)} s per rep on average, slowest rep ${slow.n} (${slow.duration.toFixed(1)} s).`);
   }
-  notes.push(`A rep counts from ${Math.round(100 * tr.limit)}% of the first reps' range (dashed line).`);
+  notes.push(`Every rep counts; it is full from ${Math.round(100 * tr.limit)}% of the first reps' range (dashed line).`);
   el.plotNote.textContent = notes.join(' ');
 }
 

@@ -46,6 +46,12 @@ const DEPTH_DEG = 30;
 // With these, still joints jitter less than half as much as without (knees ±4–6° facing the camera, not ±12°), rep
 // counts are at least as exact as with the stretch alone from every view, and ranges of motion keep their accuracy.
 const FLOOR = 2, INFLATE = 2, SHRINK = 2, DEAD = 0.1, LOW_CONF = 1.5;
+// The person got smaller (walked back from the phone, the video cut or zoomed out): the lengths start afresh from
+// that moment, else every limb would look turned toward the camera for the length window's 10 s (scaleShrunk).
+const SCALE_DROP = 0.75, SCALE_HOLD = 0.5;   // share of the full length, s it must last
+// A cut in the video: the body's box changes size by CUT_SIZE (or its centre moves by CUT_MOVE of its size, or a mix of
+// both) within two frames, and keeps that for CUT_FRAMES frames; not across a gap of CUT_GAP s without a body.
+const CUT_SIZE = 1.3, CUT_MOVE = 0.3, CUT_FRAMES = 3, CUT_GAP = 0.25;
 const STORAGE_KEY = 'poseTracker.calibration';
 
 function byName(pose) {
@@ -236,13 +242,41 @@ export function viewPose(pose, view) {
  * The time base is the caller's (camera clock or video time); a jump back (a looped video) starts over.
  */
 export function createViewTracker({ windowS = 3, everyS = 0.25, lengthS = 10, lengthEveryS = 1 } = {}) {
-  let buf = [], lastT = -Infinity, lastL = -Infinity, est = null, lengths = null;
-  const reset = () => { buf = []; lastT = lastL = -Infinity; est = lengths = null; };
+  let buf = [], lastT = -Infinity, lastL = -Infinity, est = null, lengths = null, smaller = null, box = null, jump = null, boxT = -Infinity;
+  const cuts = [];   // times from which everything started afresh (a cut in the video, the person got smaller)
+  const reset = () => { buf = []; lastT = lastL = -Infinity; est = lengths = smaller = box = jump = null; boxT = -Infinity; cuts.length = 0; };
+  const startAt = (t0) => {
+    buf = buf.filter((e) => e.t >= t0);
+    cuts.push(t0);
+    lengths = smaller = null;
+    lastT = -Infinity;
+  };
   return {
     update(t, pose, cal) {
       if (buf.length && t < buf[buf.length - 1].t) reset();
       if (pose) buf.push({ t, pose });
       while (buf.length && buf[0].t < t - Math.max(windowS, lengthS)) buf.shift();
+      // a cut in the video (another shot, nearer or further, or another person found): the body's box jumps between
+      // two frames and stays there, where a movement changes it over many frames; a jump that goes back is a glitch
+      const b = bodyBox(pose);
+      // after a gap (nobody found for a moment) a movement may have changed the box as much: nothing to compare with
+      if (b && boxT < t - CUT_GAP) { box = jump = null; }
+      if (b) {
+        boxT = t;
+        // against the box two frames back: a cut the model takes two frames to follow (a fade, a person half found)
+        if (jump && sameBox(b, jump.box) === true) {
+          jump.box = b;
+          if (++jump.n >= CUT_FRAMES) { startAt(jump.t); box = [b]; jump = null; }
+        } else if (box && sameBox(b, box[0]) === false) jump = { t, box: b, n: 1 };
+        else { jump = null; box = [...(box ?? []), b].slice(-2); }
+      }
+      // smaller for SCALE_HOLD (walked back from the phone, zoomed out): the lengths only from the frames since then
+      const shrunk = scaleShrunk(pose, lengths);
+      if (shrunk === false) smaller = null;
+      else if (shrunk) {
+        smaller ??= t;
+        if (t - smaller >= SCALE_HOLD) startAt(smaller);
+      }
       // until the lengths are known (about 10 frames), try every frame, so the correction starts within ~0.3 s
       if (t - lastL >= lengthEveryS || !lengths?.trunk) { lengths = segmentLengths(buf.map((e) => e.pose)); lastL = t; }
       if (t - lastT >= everyS) {
@@ -254,18 +288,27 @@ export function createViewTracker({ windowS = 3, everyS = 0.25, lengthS = 10, le
       return est && { ...est, lengths };
     },
     reset,
+    cuts,
   };
 }
 
 /** View estimate for every frame from the frames within ±halfS of it (re-estimated every stepS), for offline use. */
 export function viewOverTime(times, poses, cal, { halfS = 2, stepS = 0.25, lengthHalfS = 5 } = {}) {
   const n = times.length, out = new Array(n).fill(null);
-  let lo = 0, hi = 0, i = 0, lo2 = 0, hi2 = 0, lengths = null, lastL = -Infinity;
+  // cuts and where the person got smaller, found as live: the windows do not reach across those times
+  const tracker = createViewTracker();
+  for (let j = 0; j < n; j++) tracker.update(times[j], poses[j], cal);
+  const cuts = [-Infinity, ...tracker.cuts, Infinity];
+  let lo = 0, hi = 0, i = 0, lo2 = 0, hi2 = 0, lengths = null, lastL = -Infinity, part = 0;
   for (let centre = times[0]; i < n; centre += stepS) {
-    while (lo < n && times[lo] < centre - halfS) lo++;
-    while (hi < n && times[hi] <= centre + halfS) hi++;
-    while (lo2 < n && times[lo2] < centre - lengthHalfS) lo2++;
-    while (hi2 < n && times[hi2] <= centre + lengthHalfS) hi2++;
+    while (centre >= cuts[part + 1]) { part++; lastL = -Infinity; }
+    while (lo < n && times[lo] < Math.max(centre - halfS, cuts[part])) lo++;
+    if (hi < lo) hi = lo;
+    while (hi < n && times[hi] <= centre + halfS && times[hi] < cuts[part + 1]) hi++;
+    const from = Math.max(centre - lengthHalfS, cuts[part]), to = Math.min(centre + lengthHalfS, cuts[part + 1]);
+    while (lo2 < n && times[lo2] < from) lo2++;
+    if (hi2 < lo2) hi2 = lo2;
+    while (hi2 < n && times[hi2] < to && times[hi2] <= centre + lengthHalfS) hi2++;
     if (centre - lastL >= 1) { lengths = segmentLengths(poses.slice(lo2, hi2).filter(Boolean)); lastL = centre; }
     const est = { ...yawFromWidths(poses.slice(lo, hi).filter(Boolean), cal), lengths };
     while (i < n && times[i] < centre + stepS / 2) out[i++] = est;
@@ -319,11 +362,14 @@ export function estimateView(poses, { minScore = 0.5, minFrames = 20 } = {}) {
 // ---- limbs turned toward the camera: depth from foreshortening ----
 const SIDES = ['left', 'right'];
 const segKey = (p, q) => `${p}-${q}`;
+// shortest limb for a trunk length (segmentLengths): matched on the segment's key, the part where it ends
+const MIN_SHARE = { 'hip-': 0.72, 'knee-': 0.72, 'shoulder-': 0.54, 'elbow-': 0.42 };
 
 /**
  * Each segment's full length in pixels, as seen when it lies across the view (standing, limbs straight down): the
  * median of the frames where it looks longest (within 8% of its 95th percentile), so jitter does not inflate it.
- * Keys as in calibrateStanding's lengths, plus 'trunk' (hip midpoint to shoulder midpoint).
+ * Keys as in calibrateStanding's lengths, plus 'trunk' (hip midpoint to shoulder midpoint) and 'shoulders' (the
+ * shoulder width, for scaleShrunk).
  */
 export function segmentLengths(poses, { minScore = 0.3 } = {}) {
   const len = {};
@@ -336,6 +382,8 @@ export function segmentLengths(poses, { minScore = 0.3 } = {}) {
     });
     const t = trunkVector(m, minScore);
     if (t) add('trunk', Math.hypot(t.x, t.y));
+    const ls = m.left_shoulder, rs = m.right_shoulder;
+    if (ls && rs && ls.score >= minScore && rs.score >= minScore) add('shoulders', Math.hypot(ls.x - rs.x, ls.y - rs.y));
     for (const s of SIDES) {   // each side's own trunk line: how near that side is to the camera
       const A = m[`${s}_shoulder`], B = m[`${s}_hip`];
       if (A && B && A.score >= minScore && B.score >= minScore) add(s, Math.hypot(B.x - A.x, B.y - A.y));
@@ -349,6 +397,15 @@ export function segmentLengths(poses, { minScore = 0.3 } = {}) {
     const top = quantile(v, 0.95);
     out[k] = quantile(v.filter((x) => x >= 0.92 * top), 0.5);
   }
+  // a limb never seen at full length (seated facing the camera, the thighs point at it the whole time) would be taken
+  // as shorter than it is, and read as nearly straight: no limb is shorter than this share of the trunk (adult
+  // proportions about 15% under typical: thigh and shank 0.85, upper arm 0.64, forearm 0.5 of shoulder–hip)
+  if (out.trunk > 0) {
+    for (const k of Object.keys(out)) {
+      const part = Object.keys(MIN_SHARE).find((p) => k.includes(p));
+      if (part) out[k] = Math.max(out[k], MIN_SHARE[part] * out.trunk);
+    }
+  }
   // a limb brought toward the camera looks longer (perspective), which would read as a bend when it is straight:
   // left and right are about equally long once scaled for the side nearer the camera, and a length too short errs
   // the harmless way (straight reads straight)
@@ -358,6 +415,52 @@ export function segmentLengths(poses, { minScore = 0.3 } = {}) {
     if (k !== other && o > 0.85 * out[k] && o < out[k]) out[k] = o;
   }
   return out;
+}
+
+/**
+ * Whether the person in this pose looks smaller than the lengths say: they walked away from the camera, or the video
+ * cut or zoomed out. Most segments shorter than their full length at once (the third longest under SCALE_DROP of
+ * its own), and the shoulder width too: a pose alone shortens some limbs (turned toward the camera), and lying down
+ * toward the camera shortens them all but not the shoulders, while turning side-on narrows the shoulders but not
+ * the limbs. Null when too little is seen to tell.
+ */
+export function scaleShrunk(pose, lengths, { minScore = 0.3 } = {}) {
+  if (!pose || !(lengths?.shoulders > 0)) return null;
+  const m = byName(pose), ratios = [];
+  const ok = (A, B) => A && B && A.score >= minScore && B.score >= minScore;
+  for (const [p, q] of SEGMENTS) {
+    const A = m[p], B = m[q], L = lengths[segKey(p, q)];
+    if (ok(A, B) && L > 0) ratios.push(Math.hypot(B.x - A.x, B.y - A.y) / L);
+  }
+  const t = trunkVector(m, minScore);
+  if (t && lengths.trunk > 0) ratios.push(Math.hypot(t.x, t.y) / lengths.trunk);
+  const ls = m.left_shoulder, rs = m.right_shoulder;
+  if (ratios.length < 4 || !ok(ls, rs)) return null;
+  ratios.sort((a, b) => b - a);
+  return ratios[2] < SCALE_DROP && Math.hypot(ls.x - rs.x, ls.y - rs.y) / lengths.shoulders < SCALE_DROP;
+}
+
+// the keypoints seen, when enough of them are
+function bodyBox(pose, minScore = 0.3) {
+  const ks = (pose?.keypoints ?? []).filter((k) => k.score >= minScore && Number.isFinite(k.x) && Number.isFinite(k.y));
+  if (ks.length < 6) return null;
+  return Object.fromEntries(ks.map((k) => [k.name, k]));
+}
+// centre and size (3× the RMS distance from the centre, about the box diagonal) of the named keypoints
+function spread(pts, names) {
+  const x = names.reduce((s, n) => s + pts[n].x, 0) / names.length, y = names.reduce((s, n) => s + pts[n].y, 0) / names.length;
+  return { x, y, size: 3 * Math.sqrt(names.reduce((s, n) => s + (pts[n].x - x) ** 2 + (pts[n].y - y) ** 2, 0) / names.length) };
+}
+// Size change and move weighed together (a smaller jump in both is a cut too), on the keypoints both frames saw, so a
+// keypoint found in one frame and lost in the next (close-ups, legs at the frame's edge) changes nothing; null when
+// too few are common to tell.
+function sameBox(pa, pb) {
+  const names = Object.keys(pa).filter((n) => pb[n]);
+  if (names.length < 5) return null;
+  const a = spread(pa, names), b = spread(pb, names);
+  if (!(a.size > 0 && b.size > 0)) return null;
+  return (Math.log(a.size / b.size) / Math.log(CUT_SIZE)) ** 2
+    + (Math.hypot(a.x - b.x, a.y - b.y) / (CUT_MOVE * Math.max(a.size, b.size))) ** 2 < 1;
 }
 
 function trunkVector(m, minScore) {
@@ -438,7 +541,11 @@ export function planePose(pose, view, lengths, { noise = 0.03, minScore = 0.3 } 
     const hip = k('hip'), sh = k('shoulder');
     const base = ok(hip) ? { x: 0, y: hip.y } : null;
     if (base) put(`${s}_hip`, base.x, base.y, hip.score);
-    const shoulder = base && trunk && ok(sh) ? { x: base.x + trunk.h, y: base.y + trunk.y } : null;
+    // without both hips this side's own trunk line; without this side's hip (cropped by a close framing) the arm is
+    // still redrawn, from the shoulder where it is seen: the elbow needs no hip
+    const v0 = !trunk && base ? vec(hip, sh) : null;
+    const own = trunk ?? (v0 ? { h: horiz(v0.x, v0.y, Lt, v0.sigma, () => (plane === 'side' ? 1 : 0)), y: v0.y } : null);
+    const shoulder = !ok(sh) ? null : base ? (own ? { x: base.x + own.h, y: base.y + own.y } : null) : { x: 0, y: sh.y };
     if (shoulder) put(`${s}_shoulder`, shoulder.x, shoulder.y, sh.score);
     // a two-segment chain from a placed joint: first segment by its prior, second by the hinge rule
     const chain = (from, p, q, r, bendBack) => {

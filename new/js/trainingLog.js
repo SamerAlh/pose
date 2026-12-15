@@ -266,7 +266,7 @@ export function readBackup(data) {
     .map((e) => ({ ...e, name: e.name.trim().slice(0, 80), prints: list(e.prints) }));
   const sessions = list(data.sessions).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isNum(s.start));
   const sets = list(data.sets).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isId(s.sessionId) && isNum(s.time) && isNum(s.count) && s.count >= 0)
-    .map((s) => ({ ...s, missed: list(s.missed) }));
+    .map((s) => ({ ...s, missed: list(s.missed), cues: list(s.cues) }));
   const given = people.length + list(data.exercises).length + list(data.sessions).length + list(data.sets).length;
   return { profiles, exercises, sessions, sets, skipped: given - profiles.length - exercises.length - sessions.length - sets.length };
 }

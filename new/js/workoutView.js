@@ -113,6 +113,7 @@ function setLine(s) {
   }
   if (s.depth) parts.push(`${JOINT[s.depth.joint]} ${s.depth.deg}°`);
   if (s.missed?.length) parts.push(`${s.missed.length} not counted`);
+  if (s.full < s.counted) parts.push(`${s.full} full`);
   return parts.join(' · ');
 }
 

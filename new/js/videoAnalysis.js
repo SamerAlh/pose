@@ -16,11 +16,12 @@ const median = (a) => { const s = [...a].sort((x, y) => x - y); return s[s.lengt
 
 /**
  * @param {File} file
- * @param {{ onProgress?: (fraction: number, frames: number) => void }} options
+ * @param {{ onProgress?: (fraction: number, frames: number) => void, range?: { start: number, end: number } }} options
+ *   range: only the frames from start to end (s of the video; tools/real-pose.mjs, a part of a long video)
  * @returns {Promise<{ rows: object[], cancelled: boolean }>} rows as recorded live (csv.js makeRow): angles with the
  *   view correction, confidences, quality and keypoints
  */
-export async function analyzeVideoFrames(file, { onProgress } = {}) {
+export async function analyzeVideoFrames(file, { onProgress, range } = {}) {
   const { video, canvas } = store.els;
   if (!video.requestVideoFrameCallback) {
     throw new Error('this browser cannot step through video frames (no requestVideoFrameCallback)');
@@ -40,6 +41,10 @@ export async function analyzeVideoFrames(file, { onProgress } = {}) {
     });
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
+    if (range) {
+      await new Promise((resolve) => { video.onseeked = resolve; video.currentTime = range.start; });
+      video.onseeked = null;
+    }
 
     // Each frame is held (paused) while the model runs. If the page is busy when playback resumes, the browser can
     // present a frame and move on before our callback runs; such a gap shows as an interval clearly longer than
@@ -76,6 +81,7 @@ export async function analyzeVideoFrames(file, { onProgress } = {}) {
         clearTimeout(watchdog);
         video.pause();
         const t = meta.mediaTime;
+        if (range && t > range.end) return job.finish();
         if (seen.has(t)) return next();
         const usual = steps.length >= 3 ? median(steps) : NaN;
         if (t - lastT > 1.6 * usual && retriedFor !== t) {

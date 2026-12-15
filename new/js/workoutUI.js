@@ -178,7 +178,7 @@ async function saveFinishedSet(ev, dir) {
   const set = {
     profileId: profile.id, sessionId: session.id, exerciseId: entry.ask ? null : entry.exerciseId, exerciseNo: ev.exercise,
     run: runId, label: ev.label, setNo: ev.set, time: Date.now(), count: ev.count, counted: ev.count,
-    weight: lastW, tempo, depth, missed: ev.missed, fp: ev.fp,
+    weight: lastW, tempo, depth, missed: ev.missed, full: ev.full, unclear: ev.unclear, cues: ev.cues, fp: ev.fp,
   };
   await log.saveSet(set);
   keepLog();
@@ -318,7 +318,7 @@ function paint() {
   el.yes.hidden = el.no.hidden = !entry.ask;
   el.change.hidden = !!entry.ask;
   el.change.textContent = named ? 'change' : 'name it';
-  el.reps.textContent = `${s.count} ${s.count === 1 ? 'rep' : 'reps'}${s.count !== s.counted ? ` (counted ${s.counted})` : ''}`;
+  el.reps.textContent = `${s.count} ${s.count === 1 ? 'rep' : 'reps'}${s.count !== s.counted ? ` (counted ${s.counted})` : ''}${s.full < s.counted ? `, ${s.full} full` : ''}`;
   const w = s.weight;
   if (document.activeElement !== el.weight) el.weight.value = w ? +((w.unit === profile.unit ? w.value : log.toKg(w) / (profile.unit === 'lb' ? log.KG_PER_LB : 1)).toFixed(2)) : '';
   el.weight.placeholder = 'none';
@@ -337,10 +337,12 @@ function paint() {
   }
   if (s.depth) parts.push(`${JOINT_NAME[s.depth.joint]} ${s.depth.deg}°`);
   el.info.textContent = parts.join(' · ');
-  const cues = new Map();
-  for (const c of s.missed ?? []) cues.set(c, (cues.get(c) ?? 0) + 1);
+  // the cues of the reps that were not full (sets saved before every rep counted: of the movements not counted)
+  const tally = (list) => { const m = new Map(); for (const c of list) m.set(c, (m.get(c) ?? 0) + 1); return [...m].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', '); };
   const notes = [];
-  if (cues.size) notes.push(`${s.missed.length} not counted: ${[...cues].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', ')}`);
+  if (s.missed?.length) notes.push(`${s.missed.length} not counted: ${tally(s.missed)}`);
+  if (s.cues?.length) notes.push(`${s.cues.length} not full: ${tally(s.cues)}`);
+  if (s.unclear > 0) notes.push(`${s.unclear} not seen clearly enough to grade`);
   if (!kept) notes.push('The browser blocks storage here (private window?): this log is kept for this visit only.');
   el.note.textContent = notes.join(' · ');
 }

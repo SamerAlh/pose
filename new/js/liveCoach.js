@@ -64,11 +64,11 @@ export function repLine(ctx, { count, setNo }) {
 }
 
 /**
- * After a set: { main, sub, say }. count: its reps; setNo: its number in this workout. The result against the same
- * set last time, then what is left of the target.
+ * After a set: { main, sub, say }. count: its reps; full: how many of them were full (said only when some were not);
+ * setNo: its number in this workout. The result against the same set last time, then what is left of the target.
  */
-export function setLine(ctx, { count, setNo }) {
-  const said = [`Set ${setNo} done. ${plural(count, 'rep')}.`];
+export function setLine(ctx, { count, full, setNo }) {
+  const said = [`Set ${setNo} done. ${plural(count, 'rep')}${full < count ? `, ${full} full` : ''}.`];
   if (!ctx) return { main: `Set ${setNo} done`, sub: 'Name it on the card to follow it next time.', say: said[0] };
   let sub = lastText(ctx);
   const same = ctx.last?.counts[setNo - 1];
