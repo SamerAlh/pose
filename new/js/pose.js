@@ -13,7 +13,7 @@ import { makeRow } from './csv.js';
 import { poseQuality, summarizeQuality, setupChecks, bodyYaw } from './quality.js';
 import { createViewTracker, viewCorrection, calibrateStanding } from './calibration.js';
 import { keepCalibration, lookingWho, noteStanding } from './who.js';
-import { noteRepFrame, renderRepCounter } from './repCounterUI.js';
+import { noteRepFrame, noteCameraFrame, renderRepCounter } from './repCounterUI.js';
 
 const RECENT_MS = 8000;
 const recentFrames = [];
@@ -170,6 +170,8 @@ async function detectFrame(v, tFrame, tVideo, now) {
     }
     // live rep count from this frame's own angles (a pose held from an earlier frame is not a new measurement)
     noteRepFrame(tFrame, pose ? store.angRaw : null, pose);
+    // the camera coach: what about the camera set-up keeps the count from working (live camera only)
+    if (store.isCamera) noteCameraFrame(tFrame, pose, v.videoWidth, v.videoHeight, pose ? store.angRaw2D : null);
   } catch (err) {
     console.warn('estimatePoses error:', err);
   }

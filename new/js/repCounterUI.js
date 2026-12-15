@@ -8,9 +8,13 @@
 // target tempo set, a rep that rushes a phase gets a tip.
 // Details: a plot of the set, each rep's range against the first reps (the line a rep must reach is drawn) and its
 // time against the average. Counts, names, tips and the set's result can be spoken (liveCoach.js has the words).
+// With the camera, what about its set-up keeps the app from counting ("Step back: your feet are cut off",
+// cameraCoach.js) takes the coach line while the problem lasts, and is spoken once per kind in a camera session, when
+// the person is still (not during a rep).
 // Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js).
 
 import { createRepCounter } from './repCounter.js';
+import { createCameraCoach } from './cameraCoach.js';
 import { noteSetDone, noteWorkoutRep, resetWorkoutRun, identifyExercise } from './workoutUI.js';
 import { angleConfidence } from './angles.js';
 import * as log from './trainingLog.js';
@@ -37,6 +41,12 @@ let poses = [], dirs = new Map(), tempo = null, tempoNote = null;
 // what the log knows of each exercise of this run (counter number → { entry, ctx }), the coach's last words, the
 // last finished set (for the rest time), the last set's plot (kept through the rest), a tip on a counted rep
 let known = new Map(), words = null, rested = null, lastTrack = null, tip = null;
+// the count last spoken, and the exercise whose name is being looked up while its first reps come in
+let saidCount = null, naming = null;
+// the camera coach: on during a camera session; what the counter knows of the exercise (its fingerprint, the time of
+// its last rep), the advice shown, the kinds of advice already spoken in this camera session
+const cameraCoach = createCameraCoach();
+let coachOn = false, coachKnow = null, advice = null, spoken = new Set();
 
 export function initRepCounterUI() {
   const byId = (id) => document.getElementById(id);
@@ -143,7 +153,29 @@ export function noteRepFrame(t, angles, pose) {
     while (poses.length && poses[0].t < t - 25) poses.shift();
   }
   const ev = counter.push(t, pose ? angles : null, pose ? angleConfidence(pose) : null);
+  if (ev?.kind === 'rep') coachKnow = { fp: counter.state().fp, lastRep: t };
   if (ev) handleEvent(ev);
+}
+
+/** A camera session starts: the camera coach looks afresh, and may say each kind of advice once again. */
+export function startCameraCoach() {
+  coachOn = true;
+  cameraCoach.reset();
+  coachKnow = advice = null;
+  spoken = new Set();
+  shownKey = '';
+}
+
+/** One frame of the live camera (not a video file) for the camera coach: the pose (null: nobody found), the frame's
+ *  size and the angles measured in it. */
+export function noteCameraFrame(t, pose, width, height, angles) {
+  if (!coachOn) return;
+  advice = cameraCoach.push(t, pose, width, height, { angles, fp: coachKnow?.fp, lastRep: coachKnow?.lastRep });
+  // said once per kind, while the person is still, and never over the count
+  if (advice && voice && !spoken.has(advice.kind) && cameraCoach.calm() && !speechSynthesis.speaking) {
+    spoken.add(advice.kind);
+    speak(advice.text);
+  }
 }
 
 // What the log knows of the counter's exercise n: looked up once, from the fingerprint of its first reps.
@@ -178,6 +210,7 @@ async function handleEvent(ev) {
   if (ev.kind === 'set') {
     // the set card (saved on this device; camera only), then what the coach says of the set
     rested = { exercise: ev.exercise, setNo: ev.set, count: ev.count, full: ev.full, t: ev.end };
+    saidCount = null;   // the next set counts from 1 again
     const slot = known.get(ev.exercise);
     words = { ...setLine(slot?.ctx ?? null, rested), set: true };
     if (voice) speak(words.say);
@@ -189,16 +222,25 @@ async function handleEvent(ev) {
   flash('bump');
   rested = null;
   tip = ev.tip ? { t: ev.t, cue: ev.tip, vs: ev.vs } : null;
-  const first = !known.has(ev.exercise), slot = await know(ev.exercise);
-  const n = counter.state().count;
+  const first = !known.has(ev.exercise);
+  if (first) naming = ev.exercise;
+  const slot = await know(ev.exercise);
+  if (first && naming === ev.exercise) naming = null;
+  const st = counter.state(), n = st.count;
+  // a rep counted in the same frame as this one that was not full (a shallow one the next rep confirmed)
+  const along = st.graded && st.graded !== ev && st.graded.countedAt === ev.countedAt ? st.graded : null;
   words = repLine(slot?.ctx ?? null, { count: n, setNo: ev.set });
   shownKey = '';
   if (!voice) return;
-  // the exercise by its name when it starts (or comes back), the count, then what kept the rep from being full, the
-  // tip or the coach's words
+  // The count is said once: while the exercise's name is being looked up (its first reps come in together), by the
+  // rep that looks it up; a later event that brings no new count and nothing to say about a rep stays silent.
+  if (!first && (naming === ev.exercise || (n === saidCount && !(ev.cue ?? ev.tip ?? along) && !ev.newExercise && !ev.backTo))) return;
+  saidCount = n;
+  // the exercise by its name when it starts (or comes back), the count, then what kept the rep from being full (this
+  // one's, or the one counted with it), the tip or the coach's words
   const name = slot?.entry?.name && !slot.entry.ask ? slot.entry.name : '';
   const lead = first || ev.newExercise || ev.backTo ? (name ? `${name}. ` : ev.newExercise ? 'New exercise. ' : ev.backTo ? `Exercise ${ev.exercise} again. ` : '') : '';
-  const after = ev.cue ?? ev.tip ?? words.say;
+  const after = ev.cue ?? (along ? `Rep ${along.n}: ${along.cue}` : null) ?? ev.tip ?? words.say;
   speak(`${lead}${n}${after ? `. ${after}` : ''}`);
 }
 
@@ -258,7 +300,8 @@ export function renderRepCounter() {
   }
   const exercise = s.exercise ? (nameOf(slot) || `Exercise ${s.exercise}${s.label ? ` · ${s.label}` : ''}`) : '';
   // what the coach says: what kept the last rep from being full, a tip on it, a tempo tip, else the set's progress
-  const graded = active && s.last?.cue && s.t - s.last.t < NOTE_SHOWN ? s.last : null;
+  // (a rep counted together with others, such as a shallow one the next rep confirmed, from when it was counted)
+  const graded = active && s.graded && s.t - (s.graded.countedAt ?? s.graded.t) < NOTE_SHOWN ? s.graded : null;
   const tipNow = tip && s.t - tip.t < NOTE_SHOWN ? tip : null;
   const tNote = tempoNote && s.t - tempoNote.t < NOTE_SHOWN ? tempoNote : null;
   let main = '', sub = '', note = '', tone = '';
@@ -269,6 +312,9 @@ export function renderRepCounter() {
     sub = `Counted, but less than your first reps: ${PART[tipNow.vs.joint]} ${deg(tipNow.vs.far)}, first ${deg(tipNow.vs.first.far)}`;
   } else if (tNote) {
     main = tNote.cue; sub = tNote.text; tone = 'warn';
+  } else if (advice) {
+    // the camera set-up keeps the app from counting: what to do, and why
+    main = advice.act; sub = `${cap(advice.why)}.`; tone = advice.level;
   } else if (active) {
     ({ main, sub } = words && !words.set ? words : repLine(ctx, { count: s.count, setNo: s.set }));
     if (s.count <= 3 && ctx) sub = startLine(ctx) || sub;
@@ -409,6 +455,9 @@ export function resetReps() {
   dirs = new Map();
   known = new Map();
   tempo = tempoNote = words = rested = lastTrack = tip = null;
+  saidCount = naming = null;
+  cameraCoach.reset();
+  coachKnow = advice = null;
   shownKey = plotKey = '';
   renderRepCounter();
 }
@@ -416,5 +465,6 @@ export function resetReps() {
 /** The training panel (and with it the training screen: the video replaces the home screen) on or off. */
 export function showRepCounter(on) {
   if (el) el.box.hidden = !on;
+  if (!on) { coachOn = false; advice = null; }
   document.body.classList.toggle('running', !!on);
 }

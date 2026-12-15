@@ -18,7 +18,7 @@ import { initGraphBG, renderGraph } from './graph.js';
 import { learnTemplateFromRows } from './template.js';
 import { initAnalysis, loadCsvFile, showAnalysis } from './analysis.js';
 import { analyzeVideoFrames } from './videoAnalysis.js';
-import { initRepCounterUI, resetReps, showRepCounter, finishReps } from './repCounterUI.js';
+import { initRepCounterUI, resetReps, showRepCounter, finishReps, startCameraCoach } from './repCounterUI.js';
 import { initWorkoutUI, setsSavedSince } from './workoutUI.js';
 import { initWorkoutView, openWorkout } from './workoutView.js';
 import { keepScreenOn } from './wakeLock.js';
@@ -218,6 +218,7 @@ async function startCameraFlow() {
     await startCamera(store.els.cameraSelect?.value || null);
     resetReps();
     showRepCounter(true);
+    startCameraCoach();
     store.cameraStartedAt = Date.now();   // sets saved from now on are this camera session's (summary on Stop)
     resetWho();   // look again who stands in front of the camera
 

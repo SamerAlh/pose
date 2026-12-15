@@ -1038,6 +1038,9 @@ export function createRepCounter(options = {}) {
     Object.assign(c, {
       kind: 'rep', status: 'counted', n: cur.length + 1, exercise: ex.n, set: ex.sets + 1,
       duration: prev ? c.tFar - prev.tFar : NaN,
+      // when it was counted: later than its own time t for a rep counted together with others (a set's first reps, a
+      // rep found again between two, a held one the next rep confirms), which the panel hears about only through state()
+      countedAt: lastT,
     });
     cur.push(c);
     ex.reps.push(c);
@@ -1346,6 +1349,9 @@ export function createRepCounter(options = {}) {
         exercise: ex?.n ?? 0, label: ex ? exerciseLabel(refOf(ex)) : '', fp: ex ? refOf(ex) : null,
         tempo: timed ? { n: timed.n, ...timed.timing } : null,
         set: ex ? ex.sets + 1 : 1, count: cur.length, ...quality(cur), last: cur[cur.length - 1] ?? null,
+        // the set's latest rep that was not full (its cue): one event per frame reaches the panel, so a rep counted
+        // together with others is only seen here
+        graded: [...cur].reverse().find((r) => r.cue) ?? null,
         bySide: Object.fromEntries(sides.map((s) => [s.name, only(s.name)])),
         done: sets.filter((s) => s.exercise === ex?.n).map((s) => s.reps.length),
         others: exercises.filter((e) => e !== ex && totals.get(e.n))
