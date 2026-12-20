@@ -89,6 +89,7 @@ export function showAnalysis(rows, meta = {}) {
   const E = store.els;
   E.analysisOverlay.style.display = 'block';
   E.analysisSource.textContent = describeSource(rows, meta);
+  showCoverage(E.analysisCoverage, meta.coverage);
   E.analysisRhythm.textContent = 'Analyzing…';
   E.analysisStats.replaceChildren();
   E.analysisReps.replaceChildren();
@@ -110,17 +111,27 @@ export function showAnalysis(rows, meta = {}) {
     const counted = countReps(data);   // the live rep counter on the same angles, as a cross-check
     current = { rows: data, meta: { ...meta, angles: 'clinical' }, result, rom, notes, counted };
     renderChart(data, rom);
-    renderTiming(result, notes, counted);
+    renderTiming(result, notes, counted, meta.counter === '3d');
     renderRom(rom);
     renderReps(result, rom);
     if (E.analysisTempo) renderTempoBox(E.analysisTempo, result, data);
   }, 30);
 }
 
+// "Analyze a video (all frames)": the frames analysed against the frames the file holds; a visible warning when
+// they are not (nearly) all of them, or the analysis ended early (videoAnalysis.js coverageOf)
+function showCoverage(el, c) {
+  if (!el) return;
+  el.hidden = !c;
+  if (!c) return;
+  el.textContent = c.complete ? `Coverage: ${c.text}` : `Incomplete analysis: ${c.text} Results cover only the frames analysed.`;
+  el.classList.toggle('warn', !c.complete);
+}
+
 function describeSource(rows, meta) {
   const t = rows.map((r) => r.t), dur = t[t.length - 1] - t[0];
   const dts = t.slice(1).map((v, i) => v - t[i]).filter((d) => d > 0);
-  const parts = [meta.source || 'Recording', `${rows.length} frames`, `${dur.toFixed(1)} s`, `${(1 / median(dts)).toFixed(1)} fps`];
+  const parts = [meta.source || 'Recording', `${rows.length} frames`, `${dur.toFixed(1)} s`, `${(1 / median(dts)).toFixed(1)} fps${meta.coverage?.variable ? ' (median: the frame rate varies)' : ''}`];
   if (meta.model) parts.push(`model ${meta.model}`);
   if (meta.plane) parts.push(`${meta.plane} plane${meta.angles3D ? ', 3D angles' : ''}`);
   return parts.join(' · ');
@@ -326,12 +337,15 @@ function innerText(l) {
 
 // The live rep counter's count against the timing analysis. The counter counts single movements, so it is compared
 // with the movements inside each cycle when a cycle holds several (alternating sides, repeats), else with cycles.
-function counterCheck(counted, result) {
+// live3D: the recording was counted live on 3D angles (meta.counter '3d'), which the file does not hold: this recount
+// is on its 2D angles, so it is named as such and not set against the live count.
+function counterCheck(counted, result, live3D = false) {
   const ok = (result.sets || []).filter((s) => s.ok);
   const sets = counted.sets.length > 1 ? ` (${counted.sets.map((s) => s.count).join(' + ')})` : '';
   const exercises = counted.exercises?.length > 1
     ? ` in ${counted.exercises.length} exercises: ${counted.exercises.map((e) => `${e.n} (${e.label}) ${e.total}`).join(', ')}` : '';
-  let text = `Live rep counter: ${counted.total} rep${counted.total === 1 ? '' : 's'}${exercises || sets}`;
+  let text = `${live3D ? 'Rep counter on this file\'s 2D angles (the live count used 3D angles and can differ)' : 'Live rep counter'}: `
+    + `${counted.total} rep${counted.total === 1 ? '' : 's'}${exercises || sets}`;
   // every rep of an exercise counts; those that were not full, and why
   const notFull = counted.notFull ?? [];
   if (notFull.length) {
@@ -347,7 +361,7 @@ function counterCheck(counted, result) {
     : { text: `${text}; this analysis finds ${engine}: check the reps in the chart.`, cls: 'analysis-note warn' };
 }
 
-function renderTiming(result, notes, counted) {
+function renderTiming(result, notes, counted, live3D = false) {
   const box = store.els.analysisRhythm;
   box.replaceChildren();
   const lines = [];
@@ -380,7 +394,7 @@ function renderTiming(result, notes, counted) {
     }
   }
   for (const l of lines) box.appendChild(el('div', l));
-  if (counted) { const c = counterCheck(counted, result); box.appendChild(el('div', c.text, c.cls)); }
+  if (counted) { const c = counterCheck(counted, result, live3D); box.appendChild(el('div', c.text, c.cls)); }
   for (const n of notes) box.appendChild(el('div', n, 'analysis-note'));
 }
 

@@ -1,7 +1,9 @@
 // js/workoutUI.js
 // The set card: when a set ends (during the rest), a card over the bottom of the video shows who is training, the
 // exercise (recognised from the saved ones, or named once), the reps (− / + to correct the count), the weight (− / +
-// one step from last time's, another value, or none, in kg or lb), and the set's tempo and depth. The set is saved
+// one step from last time's, another value, or none, in kg or lb), and the set's tempo and depth. The weight is asked
+// once per exercise and workout, after its first set: last time's, confirmed with one tap or changed; its later sets
+// take it as it is (still changeable on the card). The set is saved
 // right away with what the card shows, and every change updates it, so nothing is lost when it is not touched.
 // Camera sessions only: a video may show someone else. The log itself is trainingLog.js (on this device only).
 
@@ -9,13 +11,16 @@ import { store } from './store.js';
 import * as log from './trainingLog.js';
 import { openWorkout } from './workoutView.js';
 import { phaseWords } from './tempo.js';
-import { suggestExercise } from './exerciseLibrary.js';
+import { suggestExercise, EXERCISES_3D } from './exerciseLibrary.js';
 import { exerciseContext } from './liveCoach.js';
 import { kgText } from './coach.js';
+import { repTimesOf } from './motivation.js';
 
 const RECOGNISED = 0.95, LIKELY = 0.85;   // likeness to take a saved exercise as it is, or to ask "Squat?"
 const JOINT_NAME = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
+// the angles the rep counter counts on now: '3d' (BlazePose Lite) or '2d'
+const counterPath = () => (store.counter3D ? '3d' : '2d');
 function newRunId() { return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`; }
 let el = null, profile = null;
 // this counting run's exercises (the counter's numbers) → { exerciseId, name, label, ask, weight, setIds, fp, dir }
@@ -37,6 +42,8 @@ export async function initWorkoutUI() {
     minus: byId('setCardMinus'), reps: byId('setCardReps'), plus: byId('setCardPlus'),
     wMinus: byId('setCardWMinus'), weight: byId('setCardWeight'), wPlus: byId('setCardWPlus'), unit: byId('setCardUnit'),
     none: byId('setCardNone'), last: byId('setCardLast'), info: byId('setCardInfo'), note: byId('setCardNote'),
+    ask: byId('setCardAsk'), askValue: byId('setCardAskValue'), askYes: byId('setCardAskYes'), askChange: byId('setCardAskChange'),
+    weightRow: byId('setCardWeightRow'),
   };
   if (!el.card) { el = null; return; }
   el.close.addEventListener('click', hideSetCard);
@@ -51,6 +58,9 @@ export async function initWorkoutUI() {
     s.weight = v > 0 ? { value: Math.min(v, 1000), unit: profile.unit } : null;
   }));
   el.unit.addEventListener('click', switchUnit);
+  // the weight asked once: Yes keeps it, change opens the weight row (and any change there answers too)
+  el.askYes?.addEventListener('click', () => answerWeight());
+  el.askChange?.addEventListener('click', () => { answerWeight(); el.weight.focus(); el.weight.select?.(); });
   el.yes.addEventListener('click', () => confirmExercise());
   // how the set felt: one tap, or none (the next target stays the same after a hard set)
   el.feel = { easy: byId('setCardEasy'), ok: byId('setCardOk'), hard: byId('setCardHard') };
@@ -136,40 +146,43 @@ async function lastWeight(entry) {
  */
 export async function noteSetDone(ev, dir) {
   if (!el || !store.isCamera) return;
-  saving = saving.then(() => saveFinishedSet(ev, dir)).catch((err) => console.error('training log', err));
+  const path = counterPath();   // the angles the set was counted on, as it ends
+  saving = saving.then(() => saveFinishedSet(ev, dir, path)).catch((err) => console.error('training log', err));
   await saving;
 }
 
 // Which exercise a movement is. One of the person's saved ones: taken as it is when very alike, asked about when
 // quite alike. Else a common exercise it looks like (exerciseLibrary.js): always asked about ("Squat?"), and saved
-// as the person's own on Yes. Else unnamed.
-async function match(fp, dir) {
-  const best = log.recognise(await log.exercisesOf(profile.id), fp, dir)[0];
+// as the person's own on Yes. Else unnamed. Only fingerprints on the same angles (path '2d' or '3d') are compared.
+async function match(fp, dir, path) {
+  const best = log.recognise(await log.exercisesOf(profile.id), fp, dir, path)[0];
   if (best?.score >= LIKELY) return { exerciseId: best.exercise.id, name: best.exercise.name, ask: best.score < RECOGNISED };
-  const common = suggestExercise(fp, dir);
+  // the counter's fingerprint is of true 3D angles with BlazePose Lite: the 3D list
+  const common = suggestExercise(fp, dir, path === '3d' ? EXERCISES_3D : undefined);
   return common ? { exerciseId: null, name: common.name, ask: true } : null;
 }
 
 /**
  * Which exercise the counter's exercise number n is, as soon as it has a fingerprint (its first reps): the entry of
  * this counting run { exerciseId, name, ask, label, … }; exerciseId is null for a movement not saved yet. The set
- * card and the live coach (repCounterUI.js) share it.
+ * card and the live coach (repCounterUI.js) share it. path: the angles the counter counts on ('2d' or '3d'); a
+ * counting run has one (a change of path starts a new run).
  */
-export async function identifyExercise(n, fp, dir = null, label = '') {
+export async function identifyExercise(n, fp, dir = null, label = '', path = counterPath()) {
   if (run.has(n)) return run.get(n);
   profile = await log.currentProfile();
-  const found = await match(fp, dir);
-  if (!run.has(n)) run.set(n, { exerciseId: null, name: null, label, ask: false, setIds: [], fp, dir, ...found });
+  const found = await match(fp, dir, path);
+  if (!run.has(n)) run.set(n, { exerciseId: null, name: null, label, ask: false, setIds: [], fp, dir, path, ...found });
   return run.get(n);
 }
 
-async function saveFinishedSet(ev, dir) {
+async function saveFinishedSet(ev, dir, path) {
   profile = await log.currentProfile();
   const session = await log.sessionFor(profile.id);
-  const entry = await identifyExercise(ev.exercise, ev.fp, dir, ev.label);
+  const entry = await identifyExercise(ev.exercise, ev.fp, dir, ev.label, path);
   // the whole set says more than its first reps: look again while the exercise is not sure
   if (!entry.exerciseId || entry.ask) {
-    const found = await match(ev.fp, dir);
+    const found = await match(ev.fp, dir, entry.path);
     if (found && (!entry.exerciseId || !found.ask)) Object.assign(entry, found);
   }
   Object.assign(entry, { fp: ev.fp, dir: dir ?? entry.dir, label: ev.label });
@@ -179,6 +192,9 @@ async function saveFinishedSet(ev, dir) {
     profileId: profile.id, sessionId: session.id, exerciseId: entry.ask ? null : entry.exerciseId, exerciseNo: ev.exercise,
     run: runId, label: ev.label, setNo: ev.set, time: Date.now(), count: ev.count, counted: ev.count,
     weight: lastW, tempo, depth, missed: ev.missed, full: ev.full, unclear: ev.unclear, cues: ev.cues, fp: ev.fp,
+    // each rep's time (s from the first rep's far point): the set a later one races (motivation.js ghost)
+    ...(repTimesOf(ev) ? { repAt: repTimesOf(ev) } : {}),
+    ...(entry.path === '3d' ? { counter: '3d' } : {}),   // counted (fp, depth) on 3D angles; none: 2D, as before
   };
   await log.saveSet(set);
   keepLog();
@@ -186,10 +202,27 @@ async function saveFinishedSet(ev, dir) {
   entry.weight = set.weight;
   session.end = set.time;
   await log.saveSession(session);
-  shown = { set, n: ev.exercise, lastW, target: null };
+  // the weight asked after the exercise's first set of this workout (this run's first, and none earlier today)
+  const ask = !entry.weightAsked && !(await earlierToday(entry, session.id, set.id));
+  entry.weightAsked = true;
+  shown = { set, n: ev.exercise, lastW, target: null, ask };
   paint();
   el.card.hidden = false;
   await noteTarget(entry);
+}
+
+// a set of the same saved exercise earlier in this workout (the app reloaded in between: asked already)
+async function earlierToday(entry, sessionId, except) {
+  if (entry.setIds.length > 1) return true;
+  if (!entry.exerciseId) return false;
+  return (await log.setsOfSession(sessionId)).some((x) => x.exerciseId === entry.exerciseId && x.id !== except);
+}
+
+// the weight question answered (Yes, change, or a change on the weight row): the row stays for corrections
+function answerWeight(repaint = true) {
+  if (!shown) return;
+  shown.ask = false;
+  if (repaint) paint();
 }
 
 // today's target for the card's exercise (from its last workout), shown next to last time's weight
@@ -206,7 +239,7 @@ async function noteTarget(entry) {
 async function learn(entry) {
   const e = await log.getExercise(entry.exerciseId);
   if (!e) return;
-  log.addPrint(e, entry.fp, entry.dir);
+  log.addPrint(e, entry.fp, entry.dir, entry.path);
   await log.saveExercise(e);
 }
 
@@ -214,6 +247,7 @@ async function learn(entry) {
 async function edit(change) {
   if (!shown) return;
   change(shown.set);
+  if (shown.ask) answerWeight(false);
   const entry = run.get(shown.n);
   if (entry) entry.weight = shown.set.weight;
   saving = saving.then(() => log.saveSet(shown.set));
@@ -263,7 +297,7 @@ async function nameExercise(raw) {
   const name = raw.trim(), entry = run.get(shown?.n);
   if (!name || !entry) return;
   const same = (await log.exercisesOf(profile.id)).find((e) => e.name.toLowerCase() === name.toLowerCase());
-  const e = same ?? await log.addExercise(profile.id, name, entry.fp, entry.dir);
+  const e = same ?? await log.addExercise(profile.id, name, entry.fp, entry.dir, entry.path);
   Object.assign(entry, { exerciseId: e.id, name: e.name, ask: false });
   entry.learned = true;
   if (same) await learn(entry);
@@ -323,6 +357,13 @@ function paint() {
   if (document.activeElement !== el.weight) el.weight.value = w ? +((w.unit === profile.unit ? w.value : log.toKg(w) / (profile.unit === 'lb' ? log.KG_PER_LB : 1)).toFixed(2)) : '';
   el.weight.placeholder = 'none';
   el.unit.textContent = profile.unit;
+  if (el.ask) {
+    el.ask.hidden = !shown.ask;
+    el.weightRow.hidden = !!shown.ask;
+    el.askValue.textContent = w ? log.weightText(w, profile.unit) : 'no weight';
+    el.askYes.textContent = w ? 'Yes' : 'Right';
+    el.askYes.setAttribute('aria-label', `Keep ${el.askValue.textContent}`);
+  }
   el.wMinus.disabled = !w;
   el.none.setAttribute('aria-pressed', String(!w));
   const hints = [];
@@ -335,7 +376,7 @@ function paint() {
     const words = phaseWords(s.tempo.dir), f = (v) => (isNum(v) ? v.toFixed(1) : '–');
     parts.push(`${words.out} ${f(s.tempo.out)}${s.tempo.hold >= 0.2 ? ` · hold ${f(s.tempo.hold)}` : ''} · ${words.back} ${f(s.tempo.back)} s`);
   }
-  if (s.depth) parts.push(`${JOINT_NAME[s.depth.joint]} ${s.depth.deg}°`);
+  if (s.depth) parts.push(`${JOINT_NAME[s.depth.joint]} ${s.depth.deg}°${log.pathOf(s) === '3d' ? ' (3D)' : ''}`);
   el.info.textContent = parts.join(' · ');
   // the cues of the reps that were not full (sets saved before every rep counted: of the movements not counted)
   const tally = (list) => { const m = new Map(); for (const c of list) m.set(c, (m.get(c) ?? 0) + 1); return [...m].map(([c, n]) => (n > 1 ? `${c} ×${n}` : c)).join(', '); };
@@ -345,6 +386,13 @@ function paint() {
   if (s.unclear > 0) notes.push(`${s.unclear} not seen clearly enough to grade`);
   if (!kept) notes.push('The browser blocks storage here (private window?): this log is kept for this visit only.');
   el.note.textContent = notes.join(' · ');
+}
+
+/** The weight the counter's exercise n is done with now: this run's (as on its last card), else its last saved one
+ *  (null: none, or unknown). */
+export async function weightNow(n) {
+  const entry = run.get(n);
+  return entry ? lastWeight(entry) : null;
 }
 
 /** How many sets were saved since time t (ms), once the saves under way are done (for the summary on Stop). */

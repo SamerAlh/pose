@@ -111,7 +111,7 @@ function setLine(s) {
     const w = phaseWords(s.tempo.dir), f = (v) => (isNum(v) ? v.toFixed(1) : '–');
     parts.push(`⏱ ${w.out} ${f(s.tempo.out)}${s.tempo.hold >= 0.2 ? ` · hold ${f(s.tempo.hold)}` : ''} · ${w.back} ${f(s.tempo.back)} s`);
   }
-  if (s.depth) parts.push(`${JOINT[s.depth.joint]} ${s.depth.deg}°`);
+  if (s.depth) parts.push(`${JOINT[s.depth.joint]} ${s.depth.deg}°${log.pathOf(s) === '3d' ? ' (3D)' : ''}`);
   if (s.missed?.length) parts.push(`${s.missed.length} not counted`);
   if (s.full < s.counted) parts.push(`${s.full} full`);
   return parts.join(' · ');
@@ -206,9 +206,10 @@ async function renderNow() {
     }));
   }
   out.push(actions);
-  out.push(node('p', 'Reps and weights are what was counted and entered. Range (a 2D angle) and tempo are measured: a change '
-    + 'is only shown when it is larger than their error (5°, 0.3 s), and range compares well only with the camera in the '
-    + 'same place. The log stays on this device.', 'hint'));
+  out.push(node('p', 'Reps and weights are what was counted and entered. Range (a 2D angle, or a 3D one marked (3D) with '
+    + 'BlazePose Lite) and tempo are measured: a change is only shown when it is larger than their error (5°, 0.3 s), range '
+    + 'compares well only with the camera in the same place, and a 2D range is never compared with a 3D one. The log stays '
+    + 'on this device.', 'hint'));
   return out;
 }
 
@@ -224,8 +225,8 @@ function nameControl(g) {
     if (!name) return;
     const same = (await log.exercisesOf(profile.id)).find((e) => e.name.toLowerCase() === name.toLowerCase());
     const last = g.sets[g.sets.length - 1];
-    const ex = same ?? await log.addExercise(profile.id, name, last.fp, last.tempo?.dir ?? null);
-    if (same) { log.addPrint(same, last.fp, last.tempo?.dir ?? null); await log.saveExercise(same); }
+    const ex = same ?? await log.addExercise(profile.id, name, last.fp, last.tempo?.dir ?? null, log.pathOf(last));
+    if (same) { log.addPrint(same, last.fp, last.tempo?.dir ?? null, log.pathOf(last)); await log.saveExercise(same); }
     for (const s of g.sets) { s.exerciseId = ex.id; await log.saveSet(s); }
     render();
   }));
@@ -255,7 +256,7 @@ async function renderHistory() {
     for (const r of rows.slice(0, 12)) {
       const tr = node('tr'), w = phaseWords(r.dir);
       for (const c of [day(r.time), r.counts.join(', '), r.topKg > 0 ? kgText(r.topKg, profile.unit) : '–',
-        r.volumeKg > 0 ? kgText(r.volumeKg, profile.unit) : '–', isNum(r.range) ? `${JOINT[r.joint]} ${Math.round(r.range)}°` : '–',
+        r.volumeKg > 0 ? kgText(r.volumeKg, profile.unit) : '–', isNum(r.range) ? `${JOINT[r.joint]} ${Math.round(r.range)}°${r.rangePath === '3d' ? ' (3D)' : ''}` : '–',
         isNum(r.out) ? `${w.out} ${r.out.toFixed(1)} · ${w.back} ${r.back.toFixed(1)} s` : '–']) tr.append(node('td', c));
       body.append(tr);
     }

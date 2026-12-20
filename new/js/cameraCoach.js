@@ -20,7 +20,10 @@
 //   hidden  – the joints seen on either side carry less than 60% of the movement in a third of the frames (an arm
 //             behind the body, wrists lost overhead side-on); before any exercise also a side with nothing seen
 //             (every keypoint below 0.2) while the other side is seen clearly (turned away from the camera);
-//   unsure  – even the better side's best keypoints score below 0.5: too dark, or a busy background.
+//   unsure  – even the better side's best keypoints score below 0.5. The cause is not known from the scores: the
+//             light, motion blur, clothing, something in the way, a busy background. "More light" is said only when
+//             the picture is measured dark (js/light.js: the frame's mean luma, median over the window, below 0.2);
+//             else a sentence that names no single cause.
 // Each problem is judged over the last 4 s of frames (so a part lost at every rep's far point counts, not only one lost
 // all the time); an advice is shown once its problem has lasted 1.5 s and goes when it has been gone for 1 s.
 // Measured by bench/camera-bench.js on real recordings and synthetic faults (see its header).
@@ -59,6 +62,8 @@ export const COACH_DEFAULTS = {
   sideScore: 0.2,    // (the counter drops angles below 0.2 even on a side in view: nothing of that side can count)
   sideClear: 0.6,    // … while the other side scores this in the median (else the light is the cause: unsure)
   unsure: 0.5,       // the better side's keypoint score (upper quartile of its six), median over the window, below this
+  dark: 0.2,         // the picture's mean luma (0–1, js/light.js), median of the window's readings, below this: dark.
+                     // After the camera's own exposure a lit room gives about 0.3–0.6; below 0.2 is a dim picture
   rarely: 0.5,       // a joint measured in less than this share of the window may be moving unseen
   moving: 30,        // °, an angle moving this much over the window (10–90% range) moves, before an exercise is known
   mainShare: 0.3,    // a joint moving this share of the most moving one is a main joint (as the counter's judge)
@@ -83,7 +88,9 @@ const TEXT = {
   'hidden-legs': ['Turn a little towards the camera', 'your legs are hidden'],
   'hidden-arms-front': ['Turn a little to the side', 'your arms are hidden'],
   'hidden-legs-front': ['Turn a little to the side', 'your legs are hidden'],
-  unsure: ['More light on you', 'the camera sees you poorly'],
+  // low keypoint scores: the light only when the picture is measured dark; else no single cause is claimed
+  unsure: ['The camera sees you poorly', 'more light, a plainer background, or stand still a moment'],
+  'unsure-dark': ['More light on you', 'the picture is dark'],
 };
 export const ADVICE_KEYS = Object.keys(TEXT);
 const LEVEL = { nobody: 'bad', cut: 'bad', small: 'warn', hidden: 'bad', unsure: 'warn' };
@@ -163,13 +170,15 @@ function frameFacts(pose, W, H, o) {
  * The coach, fed frame by frame: push(t, pose, width, height, { angles, fp, lastRep }) returns the advice to show
  * (adviceFor) or null. angles: this frame's joint angles ({ AL, AR, … }, js/angles.js), to see which joints move
  * before the counter knows an exercise; fp: the counter's current exercise fingerprint (state().fp), lastRep: the time
- * of its last counted rep. All optional: without them every limb matters for a cut and only a hidden side is told.
+ * of its last counted rep; light: the picture's brightness { t, mean } (js/light.js), measured about once a second.
+ * All optional: without them every limb matters for a cut and only a hidden side is told; without light, low
+ * keypoint scores never get "More light".
  */
 export function createCameraCoach(options = {}) {
   const o = { ...COACH_DEFAULTS, ...options };
-  let frames = [], since = {}, gone = {}, shown = null, lastT = -Infinity, why = null;
+  let frames = [], since = {}, gone = {}, shown = null, lastT = -Infinity, why = null, lights = [];
 
-  function reset() { frames = []; since = {}; gone = {}; shown = null; lastT = -Infinity; why = null; }
+  function reset() { frames = []; since = {}; gone = {}; shown = null; lastT = -Infinity; why = null; lights = []; }
 
   // the joints that matter now, as weights: the exercise's while its reps go on, else what moves in the window; the
   // exercise's still in a rest (nothing moves), until another movement starts
@@ -262,7 +271,8 @@ export function createCameraCoach(options = {}) {
     }
     // unsure keypoints
     why.best = median(people.map((f) => f.best));
-    if (why.best < o.unsure) found.unsure = 'unsure';
+    why.light = lights.length ? median(lights.map((l) => l.mean)) : NaN;
+    if (why.best < o.unsure) found.unsure = why.light < o.dark ? 'unsure-dark' : 'unsure';
     return found;
   }
 
@@ -287,6 +297,10 @@ export function createCameraCoach(options = {}) {
       f.angles = know?.angles ?? null;
       frames.push(f);
       while (frames.length && frames[0].t < t - o.window) frames.shift();
+      // the picture's brightness, when measured (about once a second): only the window's readings
+      const l = know?.light;
+      if (isNum(l?.mean) && isNum(l.t) && !(lights.length && lights[lights.length - 1].t >= l.t)) lights.push({ t: l.t, mean: l.mean });
+      while (lights.length && lights[0].t < t - o.window) lights.shift();
       if (t - frames[0].t < o.minFrames) return shown;
       const found = judge(t, know);
       // each kind's problem: since when it is there, since when it is gone

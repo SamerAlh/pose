@@ -153,11 +153,11 @@ export function alike(fp, entry, dir = null) {
 
 /**
  * The library exercise a movement looks like: { name, score }, or null when none is alike enough or two are about
- * as alike (then the person names it).
+ * as alike (then the person names it). library: the entries to choose from (EXERCISES_3D for true 3D angles).
  */
-export function suggestExercise(fp, dir = null) {
+export function suggestExercise(fp, dir = null, library = EXERCISES) {
   const byName = new Map();
-  for (const e of EXERCISES) {
+  for (const e of library) {
     const score = alike(fp, e, dir);
     if (score > (byName.get(e.name)?.score ?? -1)) byName.set(e.name, { name: e.name, score, unsure: unsure(fp, e) });
   }
@@ -172,3 +172,59 @@ export function suggestExercise(fp, dir = null) {
 function unsure(fp, entry) {
   return Object.entries(entry.once ?? {}).some(([j, r]) => outside(r, fp?.S?.[j]) && outside(r, fp?.F?.[j]));
 }
+
+// The same exercises for true 3D joint angles (js/angles3d.js, with the counter's COUNTER_3D preset): the 3D angles
+// of a movement are not its angles in the picture, so the recorded exercises were set again from the 3D fingerprints
+// of the same dev sets (MM-Fit, and the Mendeley clips in all three views and from three captures, bench/
+// model3d-bench.js); the exercises not recorded keep their 2D values (anatomy, or a few instruction clips).
+// What the 3D angles see differently (MM-Fit dev, 10th–90th percentile):
+// - the elbow bends less: the forearm coming toward the camera is shortened in depth too (a curl to 71–89°, where the
+//   picture shows 145–175°; a push-up 15–50°, an overhead triceps extension 32–85°)
+// - the trunk leans less in a squat (0–18°) and, standing still, leans by itself (Mendeley from the front: 6–44°, the
+//   depth between shoulders and hips), so a lean no longer tells a squat from a lunge, and a start upright is up to 35°
+// - the hips open less with the legs spreading sideways (a jumping jack: 3–29°, in the picture 14–48°)
+// - a front view hides the knees and hips more often (push-ups filmed head-on)
+const same = (name) => EXERCISES.filter((e) => e.name === name);
+export const EXERCISES_3D = [
+  // a squat and a lunge bend the hips and knees alike (squat: hips 55–86°, knees 64–92°; lunge: 32–80°, 76–91°); what
+  // tells them apart is the arms: they come forward or up in a squat (MM-Fit and Mendeley: at least 37° at one end, as
+  // a counterweight or holding the weight in front) and hang in a lunge (at most 38°, holding the weights), and the
+  // trunk stays upright in a lunge (at most 17° at the bottom, where a squat with the arms low leans 21–32°); a squat
+  // with the arms hanging all the way gets no name
+  { name: 'Squat', dir: 'down', posture: 'upright', D: { K: 75, H: 70, T: 10 }, start: { K: [0, 45] }, far: { A: [35, 180] }, move: { K: [40, 180], H: [40, 180], T: [-10, 70] }, free: ARMS, either: true },
+  { name: 'Lunge', dir: ['down', 'side'], posture: 'upright', D: { K: 85, H: 55, T: 3 }, start: { K: [0, 45], H: [0, 45], A: [0, 40] }, far: { K: [0, 130], A: [0, 40], T: [-20, 20] }, move: { K: [50, 180], H: [15, 100], T: [-15, 12] }, free: ['A'], loose: { E: 40 }, either: true },
+  { name: 'Lunge', dir: ['down', 'side'], posture: 'upright', D: { K: 85, H: 0, T: 3 }, start: { K: [0, 45], H: [0, 45], A: [0, 40] }, far: { A: [0, 40], T: [-20, 20] }, move: { K: [50, 180], H: [-25, 25], T: [-15, 12] }, free: ['A'], loose: { E: 40 }, either: true },
+  ...same('Deadlift'),
+  ...same('Kettlebell swing'),
+  // the knees bend into the crouch (an upside-down 3D pose can swing the trunk past level with straight knees)
+  ...same('Burpee').map((e) => ({ ...e, move: { ...e.move, K: [35, 180] } })),
+  ...same('Sit-to-stand'),
+  ...same('Knee extension'),
+  ...same('Leg raise'),
+  ...same('Knee curl'),
+  ...same('Knee raise'),
+  // seated, people lean back as the arms rise (hips −13…−3°); a jumping jack opens the hips at least 9° (MM-Fit: 3–29°;
+  // one person's, 3° or less, look like an arm raise); between the two, no name
+  { name: 'Arm raise', dir: 'up', posture: 'upright', D: { A: 100 }, start: { A: [0, 60] }, far: { A: [75, 180] }, move: { H: [-60, 2] }, loose: { ...SEATED, E: 40 }, either: true },
+  { name: 'Jumping jack', dir: 'up', posture: 'upright', D: { A: 110, H: 15 }, start: { A: [0, 60], H: [0, 35] }, move: { H: [9, 70], T: [-12, 12] }, either: true },
+  ...same('Shoulder press'),
+  ...same('Pull-down'),
+  ...same('Pull-up'),
+  // the elbow bends 37–62° to 71–89° (Mendeley from the front: 36–94° to 53–111°), the upper arm comes forward a little
+  // (1–31°), the trunk up to 35° from upright at the start (its lean standing still); read either way round, so a curl
+  // begun with the arms bent and a push-down look alike, and then get no name
+  { name: 'Biceps curl', dir: 'up', posture: 'upright', D: { E: 55, A: 15 }, start: { A: [0, 45], E: [0, 55], T: [0, 35] }, far: { E: [50, 180] }, move: { E: [30, 180] }, loose: SEATED, either: true },
+  // overhead: the elbows bend 32–85°, from 18–42° to 65–116°
+  { name: 'Triceps extension', dir: 'down', posture: 'upright', D: { E: 55 }, start: { A: [95, 180], E: [0, 60] }, far: { A: [90, 180], E: [60, 180] }, move: { A: [-45, 30] }, loose: SEATED, either: true },
+  same('Triceps extension')[1],
+  // bent forward less than in the picture (MM-Fit: trunk 18–47°, hips 18–85° at the start)
+  { name: 'Row', dir: 'up', posture: null, D: { E: 65 }, start: { T: [15, 115], H: [25, 140], K: [0, 65], A: [0, 100] }, move: { A: [-120, 60] }, size: [0.4, 2.2], free: ['A'], loose: { H: 60, K: 45, T: 60 }, either: true },
+  // the elbows bend less (MM-Fit: up to 60°; a few sets hardly at all, and then no name)
+  ...same('Push-up').map((e) => (e.D.E ? { ...e, D: { E: 50 } } : e)),
+  // told from a push-up by the bent knees, so they must be seen
+  ...same('Bench press').map((e) => ({ ...e, seen: ['H', 'K'] })),
+  ...same('Sit-up'),
+  ...same('Glute bridge'),
+  ...same('Straight leg raise'),
+  ...same('Heel slide'),
+];

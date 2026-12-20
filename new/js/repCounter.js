@@ -44,7 +44,10 @@
 // its main joint's far and start angles, those of the first reps and of the last ones).
 // Unclear reps. A rep with a main joint lost is judged on the joints seen when they carry most of the movement: it
 // counts, marked unclear (its grade is the fault the joints seen show, else 'unclear', never 'full'), and does not
-// shape the reference or the anchor. One that cannot be compared at all (its main joints lost) counts as an unclear
+// shape the reference or the anchor. A rep whose far point was not measured (the model saw nothing near it, or the
+// top of its swing had a gap: the last value seen is only a bound of its depth) is marked unclear too: only its start
+// position is judged, as missing data is no evidence of a full rep. Counting reads what was measured (such a rep
+// counts, and shapes the reference, as before); grading also whether it was enough. One that cannot be compared at all (its main joints lost) counts as an unclear
 // rep during a set when its side followed the set's movement, swung about as far as its reps (70–180%) and is not
 // implausibly close in time to one; otherwise it is not counted (unsure).
 // Exercises. The first exercise starts when two alike movements are seen (a lone movement never counts: that keeps
@@ -96,7 +99,9 @@ export const COUNTER_DEFAULTS = {
   maxSpeed: 1200,    // °/s, a jump between two frames faster than any exercise movement starts a glitch…
   jumpMin: 20,       // °, … when it is also larger than this
   jumpHold: 0.3,     // s, a glitch lasting longer is taken as a real change of level
-  medianOf: 5,       // frames in the running median that removes single-frame glitches
+  medianSpan: 0.133, // s, the running median that removes single-frame glitches spans this much of the frame rate (at
+                     // least 3 frames): 5 frames at 30 fps as before; 3 at 15 fps, where 5 frames spanned a third of a
+                     // second, flattened quick reps and delayed the far point by 2 frames instead of 1
   cutoffHz: 4,       // two one-pole low-pass stages (about 80 ms delay)
   maxHold: 0.5,      // s, a gap up to this long keeps the last value; after a longer one the angle starts afresh
   minMove: 4,        // °, an angle moving less over the window (5–95% range) is left out of the coordinate
@@ -160,19 +165,32 @@ export const COUNTER_DEFAULTS = {
   pauseGap: 1.7,
 };
 
+// Options for true 3D joint angles (js/angles3d.js, BlazePose's 3D landmarks), passed by the caller:
+// createRepCounter(COUNTER_3D). Without them the counter is tuned for 2D angles (MoveNet) and stays so.
+export const COUNTER_3D = {
+  // BlazePose's 3D ranges are smaller than the 2D angles' (a curl's elbow about 60° against 140°), and a push-up
+  // with the hands unseen at the bottom keeps only its trunk and shoulders: such a movement can start an exercise
+  // from 20° (MM-Fit dev, bench/model3d-bench.js: push-ups 72 -> 62 missed, 141/63 -> 136/69 missed/extra;
+  // Mendeley dev unchanged on all three captures)
+  minExercise: 20,
+};
+
 // Glitch gate, running median, then two one-pole low-pass stages; time-aware, so an uneven frame rate is handled.
 // Glitch gate: a jump between two frames faster than any exercise movement (a keypoint jumping elsewhere, left and
 // right mixed up) holds the angle at its last value until a jump back ends the glitch, or until the new level has
 // lasted jumpHold and is taken as real.
 function createFilter(o) {
   let hist = [], s1 = NaN, s2 = NaN, lastValid = -Infinity, prev = NaN, prevT = -Infinity, glitch = null;
+  let lastT = -Infinity, dts = [];   // the frame interval (median of the last ones), for the median's length
   const jumped = (v, t) => isNum(prev) && t - prevT <= o.maxHold
     && Math.abs(v - prev) > Math.max(o.jumpMin, o.maxSpeed * (t - prevT));
   return {
-    reset() { hist = []; s1 = s2 = NaN; lastValid = -Infinity; prev = NaN; prevT = -Infinity; glitch = null; },
+    reset() { hist = []; s1 = s2 = NaN; lastValid = -Infinity; prev = NaN; prevT = -Infinity; glitch = null; lastT = -Infinity; dts = []; },
     /** Cleaned value at time t; `fresh` is false while a missing value is bridged with the last one; raw: the value
      *  measured (NaN when missing or a glitch). */
     push(t, v) {
+      if (t - lastT < o.maxHold) { dts.push(t - lastT); if (dts.length > 9) dts.shift(); }
+      lastT = t;
       if (isNum(v)) {
         if (glitch) {
           if (jumped(v, t) && Math.sign(v - prev) !== glitch.sign) glitch = null;   // jumped back: over
@@ -187,11 +205,12 @@ function createFilter(o) {
       if (!(dt <= o.maxHold)) { hist = []; s1 = s2 = NaN; }
       lastValid = t;
       hist.push(v);
-      if (hist.length > o.medianOf) hist.shift();
+      const fdt = median(dts);
+      if (hist.length > (fdt > 0 ? Math.max(3, 1 + Math.round(o.medianSpan / fdt)) : 5)) hist.shift();
       const m = median(hist);
       if (!isNum(s2)) {
         // start from the median of a few frames, not from one possibly noisy frame
-        if (hist.length < Math.min(3, o.medianOf)) return { v: NaN, fresh: false, raw: v };
+        if (hist.length < 3) return { v: NaN, fresh: false, raw: v };
         s1 = s2 = m;
       } else {
         const a = 1 - Math.exp(-2 * Math.PI * o.cutoffHz * dt);
@@ -241,6 +260,31 @@ function createSide(keys, o) {
     return s.p;
   };
   const indexOf = (k) => k - buf[0].k;
+
+  // Was the far point of a rep measured, for angle c? Its extreme (buf[i0]) must have measurements close on both
+  // sides: one at the edge of a stretch the model did not see (every angle lost, or this one) is only the last value
+  // seen before the true far point, or the first after it: a lower bound of the rep's depth, which tells nothing of
+  // whether the rep was full. Close: lostNear, and for a quick rep no more than 0.15 of the time it spent in its outer
+  // half (visit: a gap of twice that around a smooth far point hides about 5% of its depth); but at least one and a
+  // half of the frame interval (a low frame rate). The top of the swing (buf[i1…i2]: its top fifth, around the far
+  // point) must also be measured with no gap longer than twice that: the extreme found can be a wobble just after a
+  // gap that hid the true far point (the filter starting afresh after it), the frames before the gap as high.
+  function bracketed(i0, c, visit = Infinity, i1 = i0, i2 = i0) {
+    const dts = [];
+    for (let i = Math.max(1, i0 - 8); i <= i0; i++) dts.push(buf[i].t - buf[i - 1].t);
+    const lim = Math.max(Math.min(o.lostNear, 0.15 * visit), 1.5 * (median(dts) || 0)), t0 = buf[i0].t;
+    let before = false, after = false;
+    for (let i = i0 - 1; i >= 0 && buf[i].t >= t0 - lim && !before; i--) before = isNum(buf[i].raw[c]);
+    for (let i = i0 + 1; i < buf.length && buf[i].t <= t0 + lim && !after; i++) after = isNum(buf[i].raw[c]);
+    if (!before || !after) return false;
+    let last = buf[Math.max(0, i1 - 1)].t;
+    for (let i = Math.max(0, i1 - 1); i <= Math.min(buf.length - 1, i2 + 1); i++) {
+      if (!isNum(buf[i].raw[c])) continue;
+      if (buf[i].t - last > 2 * lim) return false;
+      last = buf[i].t;
+    }
+    return buf[Math.min(buf.length - 1, i2 + 1)].t - last <= 2 * lim;
+  }
 
   // typical time between reps of this side (s)
   function interval() {
@@ -535,12 +579,17 @@ function createSide(keys, o) {
       for (let i = i0 + 1; i < buf.length && buf[i].t <= buf[i0].t + o.lostNear; i++) if (seen(i, c)) return true;
       return false;
     };
-    const ys = {}, yf = {}, lost = [];
+    // the top fifth of the swing around the far point
+    let iT = iExt, jT = iExt;
+    while (iT > iA && dir * (pOf(buf[iT - 1]) - pTp) >= 0.8 * swing) iT--;
+    while (jT < iB && dir * (pOf(buf[jT + 1]) - pTp) >= 0.8 * swing) jT++;
+    const ys = {}, yf = {}, lost = [], farLost = [];
     for (let c = 0; c < C; c++) {
       let miss = 0;
       for (let i = iSt; i <= iExt; i++) if (!seen(i, c)) miss++;
       const gone = !near(iSt, c) || !near(iExt, c) || miss > o.lostShare * (iExt - iSt + 1);
       if (gone) lost.push(keys[c][0]);
+      else if (!bracketed(iExt, c, b - a, iT, jT)) farLost.push(keys[c][0]);
       ys[keys[c][0]] = gone ? NaN : st.y[c];
       yf[keys[c][0]] = gone ? NaN : ext.y[c];
     }
@@ -551,10 +600,26 @@ function createSide(keys, o) {
     open = { kWin: buf[w].k, kFrom: from.k, kFar: ext.k, tFar: ext.t, readyT: NaN };
     lastFarK = ext.k;
     return {
-      t: now.t, tFar: ext.t, tStart: from.t, span: [a, Math.max(b, a + 0.05)],
+      t: now.t, tFar: ext.t, tPeak: peakTime(iFrom, iA, iExt, dir), tStart: from.t, span: [a, Math.max(b, a + 0.05)],
       swing, size: A > 0 ? swing / A : 1, key: keys[main], from: from.y[main], to: ext.y[main], conf: median(confs),
-      ys, yf, lost,
+      ys, yf, lost, farLost,
     };
+  }
+
+  // When the rep reached its far point. The live filter (running median, two low-pass stages) puts the extreme of the
+  // cleaned angles about 0.13 s after it; counting keeps that time (tFar: all its rules were set on it), and the rep's
+  // time is taken again from the measured angles without delay: the coordinate low-passed forwards and backwards
+  // (zeroPhase) over the frames since the rep left the start, its maximum within the outer half (from iA on), refined
+  // between frames by a parabola through it and its neighbours. Falls back to tFar when that cannot be done.
+  function peakTime(iFrom, iA, iExt, dir) {
+    const frames = buf.slice(iFrom), zp = zeroPhase(frames);
+    if (!zp) return buf[iExt].t;
+    let k = -1;
+    for (let i = Math.max(1, iA - iFrom); i < frames.length - 1; i++) if (k < 0 || dir * zp.p[i] > dir * zp.p[k]) k = i;
+    if (k < 1 || Math.abs(frames[k].t - buf[iExt].t) > 0.5) return buf[iExt].t;
+    const y0 = dir * zp.p[k - 1], y1 = dir * zp.p[k], y2 = dir * zp.p[k + 1], den = y0 - 2 * y1 + y2;
+    const d = den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (y0 - y2)) / den)) : 0;
+    return frames[k].t + d * (d < 0 ? frames[k].t - frames[k - 1].t : frames[k + 1].t - frames[k].t);
   }
 
   // The way back of the last rep is over when the zigzag turned at the start side (straight into the next rep), or
@@ -744,18 +809,19 @@ function createSide(keys, o) {
         if (p > ps[hi]) hi = i;
         const swing = ps[hi] - ps[lo];
         if (swing < min || ps[hi] - p < 0.5 * swing) continue;
-        const ys = {}, yf = {}, lost = [];
+        const ys = {}, yf = {}, lost = [], farLost = [];
         let main = 0;
         for (let c = 0; c < C; c++) {
           const j = keys[c][0], gone = !near(lo, c) || !near(hi, c);
           if (gone) lost.push(j);
+          else if (!bracketed(hi, c)) farLost.push(j);
           ys[j] = gone ? NaN : buf[lo].y[c];
           yf[j] = gone ? NaN : buf[hi].y[c];
           if (Math.abs(u[c]) > Math.abs(u[main])) main = c;
         }
         out.push({
           t: buf[i].t, tFar: buf[hi].t, tStart: buf[lo].t, span: [buf[lo].t, buf[i].t], swing, size: 1, key: keys[main],
-          from: buf[lo].y[main], to: buf[hi].y[main], conf: buf[hi].c[main], ys, yf, lost,
+          from: buf[lo].y[main], to: buf[hi].y[main], conf: buf[hi].c[main], ys, yf, lost, farLost,
         });
         lo = hi = i;
       }
@@ -778,20 +844,22 @@ function createSide(keys, o) {
 // ---- Judging: which exercise a movement belongs to, and its grade ----
 // Each candidate rep (a swing out and back found by a side) has a fingerprint: every joint's angle at the start and
 // at the far point (shoulder A, elbow E, hip H, knee K, trunk T; left and right alike, so alternating sides share
-// one exercise; NaN for a joint lost in this rep). An exercise's reference is the median fingerprint of its last
-// full reps.
+// one exercise; NaN for a joint lost in this rep). U marks the joints whose far point was not measured (their far
+// angle is only a bound: see bracketed): such a rep counts like any other, but cannot be graded full. An exercise's
+// reference is the median fingerprint of its last full reps.
 
 const JOINTS = ['A', 'E', 'H', 'K', 'T'];
 const NAMES = { A: 'shoulders', E: 'elbows', H: 'hips', K: 'knees', T: 'trunk' };
 
 function fingerprint(ev) {
-  const S = {}, F = {}, D = {};
+  const S = {}, F = {}, D = {}, U = {};
   for (const j of JOINTS) {
     S[j] = ev.ys?.[j];
     F[j] = ev.yf?.[j];
     D[j] = isNum(S[j]) && isNum(F[j]) ? F[j] - S[j] : NaN;
+    if (ev.farLost?.includes(j) && isNum(D[j])) U[j] = true;
   }
-  return { S, F, D };
+  return { S, F, D, U };
 }
 
 function combine(list, how) {
@@ -820,9 +888,11 @@ const reversed = (fp) => ({ S: fp.F, F: fp.S, D: Object.fromEntries(JOINTS.map((
 /** Two sides' views of one movement: each joint from the views that saw it (a joint lost on one side comes from the
  *  other). */
 function mergeViews(a, b) {
-  const out = { S: {}, F: {}, D: {} };
+  const out = { S: {}, F: {}, D: {}, U: {} };
   for (const j of JOINTS) {
     const v = [a, b].filter((fp) => isNum(fp.D[j]));
+    // its far point was measured when one view measured it
+    if (v.length && v.every((fp) => fp.U?.[j])) out.U[j] = true;
     out.S[j] = meanOf(v.map((fp) => fp.S[j]));
     out.F[j] = meanOf(v.map((fp) => fp.F[j]));
     out.D[j] = v.length ? out.F[j] - out.S[j] : NaN;
@@ -861,16 +931,18 @@ function fault(fp, ref, cmp, o) {
     if (off > tol && (!worst || off / tol > worst.x)) worst = { x: off / tol, j };
   }
   if (worst) return { cue: 'return', joint: worst.j, value: fp.S[worst.j], target: ref.S[worst.j] };
+  // the rest is judged at the far point: no verdict when a main joint's far point was not measured
+  if (cmp.all.some((j) => fp.U?.[j])) return null;
   // far enough
   const m = cmp.main;
   if (cmp.ratio < o.minDepth) return { cue: 'further', joint: m, value: fp.F[m], target: ref.F[m] };
   // the trunk leaning further than in the reference, unless the trunk is the movement
-  if (m !== 'T' && isNum(fp.F.T) && isNum(ref.F.T) && fp.F.T - ref.F.T > Math.max(o.trunkTol, 0.5 * Math.abs(ref.D.T || 0))) {
+  if (m !== 'T' && isNum(fp.F.T) && !fp.U?.T && isNum(ref.F.T) && fp.F.T - ref.F.T > Math.max(o.trunkTol, 0.5 * Math.abs(ref.D.T || 0))) {
     return { cue: 'back', joint: 'T', value: fp.F.T, target: ref.F.T };
   }
   // a joint that stays still in the reference moving a lot
   for (const j of JOINTS) {
-    if (j === 'T' || !isNum(fp.D[j]) || !isNum(ref.D[j])) continue;
+    if (j === 'T' || !isNum(fp.D[j]) || fp.U?.[j] || !isNum(ref.D[j])) continue;
     if (Math.abs(ref.D[j]) < o.stillMax && Math.abs(fp.D[j]) > Math.max(o.stillTol, 2.5 * Math.abs(ref.D[j]))) {
       return { cue: 'still', joint: j, value: fp.D[j], target: ref.D[j] };
     }
@@ -967,7 +1039,7 @@ export function createRepCounter(options = {}) {
         r.fp = mergeViews(r.fp, fingerprint(ev));
         r.lost = r.lost.filter((j) => ev.lost.includes(j));
         // the details come from the better-seen side
-        if (ev.conf > r.conf) Object.assign(r, { key: ev.key, from: ev.from, to: ev.to, conf: ev.conf });
+        if (ev.conf > r.conf) Object.assign(r, { key: ev.key, from: ev.from, to: ev.to, conf: ev.conf, tPeak: ev.tPeak ?? r.tPeak });
         if (r.status === 'counted' && r.unclear) regrade(r);
         return r;
       }
@@ -993,11 +1065,13 @@ export function createRepCounter(options = {}) {
 
   // The grade of a rep of exercise e: 'full', else the first thing that kept it from being full, against the last
   // full reps (ref), then against the exercise's first ones (the anchor), so a set cannot slide into half reps; on
-  // the joints seen. unclear: a main joint of the movement was lost, so it cannot be told whether the rep was full:
-  // its grade is then 'unclear', or the fault the joints seen show. Never 'full' by default.
+  // the joints seen. unclear: a main joint of the movement was lost, or its far point not measured (missing data is
+  // no evidence of a full rep), so it cannot be told whether the rep was full: its grade is then 'unclear', or the
+  // fault the joints seen show (with the far point not measured, only the start position is judged). Never 'full' by
+  // default.
   function gradeOf(c, ref, anchor, e) {
     const cmp = compare(c.fp, ref, o), judged = cmp.key?.length > 0 && !cmp.blind;
-    const unclear = !judged || cmp.all.some((j) => !isNum(c.fp.D[j]));
+    const unclear = !judged || cmp.all.some((j) => !isNum(c.fp.D[j]) || c.fp.U?.[j]);
     let f = judged ? fault(c.fp, ref, cmp, o) : null, against = ref;
     if (!f && anchor) { f = anchorFault(c.fp, anchor, o); against = anchor; }
     return {
@@ -1007,23 +1081,36 @@ export function createRepCounter(options = {}) {
   }
   // a full rep seen clearly shapes the reference, and the anchor while it has fewer than anchorReps
   function learn(e, c) {
+    if (c.learned) return;   // once per rep (a rep graded again when the other side's view comes)
+    c.learned = true;
     e.good.push(c.fp);
     if (e.good.length > o.refReps) e.good.shift();
     if (e.first.length < o.anchorReps) { e.first.push(c.fp); e.anchor = combine(e.first, median); }
   }
   // a rep counted unclear, once the other side's view filled in its lost joints
   function regrade(r) {
-    const e = exercises.find((x) => x.n === r.exercise), g = gradeOf(r, refOf(e), e.anchor, e);
-    if (g.unclear) return;
-    Object.assign(r, g);
-    if (g.grade === 'full') learn(e, r);
+    const e = exercises.find((x) => x.n === r.exercise), gm = gradeOf(measured(r), refOf(e), e.anchor, e);
+    if (gm.unclear) return;
+    Object.assign(r, gradeOf(r, refOf(e), e.anchor, e));
+    // it shapes the reference when it is full on what was measured, and could not be judged on it before
+    if (gm.grade === 'full' && r.mUnclear) learn(e, r);
+    r.mUnclear = false;
+  }
+  // Counting reads what was measured, grading also whether it was enough: the rep with its far points taken as
+  // measured (fp.U cleared). It decides what counts, and what shapes the reference the movements are compared with
+  // (the reference stays a description of the movement; a rep with its far point unseen is not graded full, but its
+  // fingerprint, a bound, is close enough to tell the movement); its grade comes from gradeOf on the rep itself.
+  function measured(c) {
+    return { ...c, fp: { ...c.fp, U: {} } };
   }
 
   // A movement of the current exercise: counted, whatever its grade.
   function countRep(c, ref, anchor) {
     const prev = cur[cur.length - 1];
     Object.assign(c, gradeOf(c, ref, anchor, ex));
-    if (c.grade === 'full') learn(ex, c);
+    const gm = gradeOf(measured(c), ref, anchor, ex);
+    c.mUnclear = gm.unclear;
+    if (gm.grade === 'full') learn(ex, c);
     // how it compares: with the exercise's first reps (ratio: the share of their movement reached) and its last ones
     const a = ex.anchor;
     c.vs = null;
@@ -1051,16 +1138,21 @@ export function createRepCounter(options = {}) {
   // A movement with main joints lost (an arm behind the body at the far point) cannot be graded on them, or not
   // compared at all. It is taken for one of a run of reps of the exercise when its side followed their movement (its
   // coordinate driven by one of the main joints), it swung about as far as they did on it, and it is not implausibly
-  // close in time to one of them (the other side's view of one, a bounce).
-  function likeRep(c, cmp, reps) {
+  // close in time to one of them (the other side's view of one, a bounce), and the main joints it did show moved the
+  // reference's way: one moving them the opposite way is the movement seen from its far end (a side that took the far
+  // position for the start), half a rep off, and counting it counted most reps twice (Mendeley dev, a push-up filmed
+  // at 45°: the far arm's shoulder going down while the near elbow straightened).
+  function likeRep(c, cmp, reps, ref) {
     if (!cmp.all?.includes(c.key?.[0])) return false;
+    // (the main joints it showed moving the opposite way: the movement seen from its far end, half a rep off)
+    if (cmp.key?.length && !(cmp.key.reduce((a, j) => a + c.fp.D[j] * ref.D[j], 0) > 0)) return false;
     const ts = [...reps.map((r) => r.tFar), c.tFar].sort((a, b) => a - b);
     const gap = median(ts.slice(1).map((t, i) => t - ts[i])), swing = median(reps.map((r) => r.swing));
     return c.swing >= o.blindSwing[0] * swing && c.swing <= o.blindSwing[1] * swing
       && reps.every((r) => Math.abs(c.tFar - r.tFar) >= o.blindGap * gap);
   }
   // one that cannot be compared at all counts during a set (at least 2 reps, no rest since) when it is like its reps
-  const blindRep = (c, cmp) => cur.length >= 2 && c.t - cur[cur.length - 1].t < o.rest && likeRep(c, cmp, cur.slice(-o.refReps));
+  const blindRep = (c, cmp) => cur.length >= 2 && c.t - cur[cur.length - 1].t < o.rest && likeRep(c, cmp, cur.slice(-o.refReps), refOf(ex));
 
   // A movement of the exercise, counted, or held while it may be the person leaving the exercise (pauseGap): not a
   // full rep, after a pause in the set's rhythm. A held movement counts when the next rep follows in the rhythm (both
@@ -1087,7 +1179,8 @@ export function createRepCounter(options = {}) {
       }
       ts = cur.slice(-6).map((r) => r.tFar);
     }
-    if (ts.length >= 3 && c.tFar - ts[ts.length - 1] > o.pauseGap * interval && gradeOf(c, ref, anchor, ex).grade !== 'full') {
+    // (whether it is full on what was measured: counting does not depend on the far point being measured, grading does)
+    if (ts.length >= 3 && c.tFar - ts[ts.length - 1] > o.pauseGap * interval && gradeOf(measured(c), ref, anchor, ex).grade !== 'full') {
       held = Object.assign(c, { status: 'held', interval });
       return null;
     }
@@ -1121,7 +1214,7 @@ export function createRepCounter(options = {}) {
       kind: 'set', exercise: e.n, set: e.sets, count: reps.length, label: exerciseLabel(refOf(e)), fp: refOf(e),
       start: t0, end: t1, ...quality(reps), missed: [],
       reps: reps.map((r) => ({
-        t: r.tFar, key: r.key, from: r.from, to: r.to, timing: r.timing ?? null, far: r.vs?.far, ratio: r.vs?.ratio, duration: r.duration,
+        t: r.tPeak ?? r.tFar, key: r.key, from: r.from, to: r.to, timing: r.timing ?? null, far: r.vs?.far, ratio: r.vs?.ratio, duration: r.duration,
         grade: r.grade, cue: r.cue, unclear: r.unclear,
       })),
       track: e.anchor ? { joint: mainJoint(e.anchor), first: { far: e.anchor.F[mainJoint(e.anchor)], start: e.anchor.S[mainJoint(e.anchor)] } } : null,
@@ -1170,7 +1263,7 @@ export function createRepCounter(options = {}) {
     const inRun = (p) => {
       if (list.includes(p) || !(p.tFar > t0 && p.tFar < t1)) return false;
       const cmp = compare(p.fp, ref, o);
-      return cmp.same && cmp.all.every((j) => isNum(p.fp.D[j])) ? true : (cmp.same || cmp.blind) && likeRep(p, cmp, list);
+      return cmp.same && cmp.all.every((j) => isNum(p.fp.D[j])) ? true : (cmp.same || cmp.blind) && likeRep(p, cmp, list, ref);
     };
     list = [...list, ...pending.filter(inRun)].sort((a, b) => a.tFar - b.tFar);
     // The set's first reps, waiting before the ones that matched (they did not match each other: the coordinate was
@@ -1247,7 +1340,8 @@ export function createRepCounter(options = {}) {
     const pair = { ...o, minCos: o.pairCos, sameMin: o.pairRatio[0], sameMax: o.pairRatio[1] };
     const mates = pending.filter((p) => {
       const cm = compare(c.fp, p.fp, pair);
-      return cm.same && carried(c.fp, p.fp) >= o.seenMin && !fault(c.fp, p.fp, cm, { ...o, minDepth: o.pairRatio[0] });
+      // (on what was measured: whether a far point was measured is for grading, not for counting)
+      return cm.same && carried(c.fp, p.fp) >= o.seenMin && !fault({ ...c.fp, U: {} }, p.fp, cm, { ...o, minDepth: o.pairRatio[0] });
     });
     if (mates.length >= need) {
       // The other side saw this movement the other way round (a side took the far position for the start: an arm
@@ -1311,7 +1405,7 @@ export function createRepCounter(options = {}) {
             continue;
           }
           const c = {
-            t: ev.t, tFar: ev.tFar, tStart: ev.tStart, span: ev.span.slice(), sides: [s.name], farBy: { [s.name]: ev.tFar }, key: ev.key,
+            t: ev.t, tFar: ev.tFar, tPeak: ev.tPeak, tStart: ev.tStart, span: ev.span.slice(), sides: [s.name], farBy: { [s.name]: ev.tFar }, key: ev.key,
             from: ev.from, to: ev.to, conf: ev.conf, size: ev.size, swing: ev.swing, fp: fingerprint(ev), lost: ev.lost,
           };
           recent.push(c);
@@ -1374,7 +1468,7 @@ export function createRepCounter(options = {}) {
         sets: all.map((s) => ({
           exercise: s.exercise, start: s.reps[0].tStart, end: s.reps[s.reps.length - 1].t, count: s.reps.length, ...quality(s.reps),
           reps: s.reps.map((r) => ({
-            t: r.tFar, sides: r.sides, joint: r.key, from: r.from, to: r.to, size: r.size, grade: r.grade, cue: r.cue, unclear: r.unclear,
+            t: r.tPeak ?? r.tFar, sides: r.sides, joint: r.key, from: r.from, to: r.to, size: r.size, grade: r.grade, cue: r.cue, unclear: r.unclear,
             timing: r.timing ? { out: r.timing.out, hold: r.timing.hold, back: r.timing.back, pauseBefore: r.timing.pauseBefore, mids: r.timing.mids } : null,
           })),
         })),

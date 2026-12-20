@@ -124,18 +124,25 @@ export async function exercisesOf(profileId) {
 
 export const getExercise = (id) => get('exercises', id);
 
-export async function addExercise(profileId, name, fp = null, dir = null) {
+/**
+ * The angles a set or a fingerprint was counted on: '3d' (BlazePose Lite's 3D angles, marked counter: '3d') or '2d'
+ * (the picture's angles; every record from before the mark). Degrees of one never compare with the other's.
+ */
+export const pathOf = (r) => (r?.counter === '3d' ? '3d' : '2d');
+const pathMark = (path) => (path === '3d' ? { counter: '3d' } : {});
+
+export async function addExercise(profileId, name, fp = null, dir = null, path = '2d') {
   const e = { id: newId(), profileId, name: name.trim(), prints: [], dir, created: Date.now(), lastUsed: Date.now() };
-  addPrint(e, fp, dir);
+  addPrint(e, fp, dir, path);
   return put('exercises', e);
 }
 
 export const saveExercise = (e) => put('exercises', e);
 
-/** Learn one more way the exercise looked (its fingerprint), keeping the last few. */
-export function addPrint(e, fp, dir) {
+/** Learn one more way the exercise looked (its fingerprint, on 2D or 3D angles), keeping the last few. */
+export function addPrint(e, fp, dir, path = '2d') {
   if (fp?.D) {
-    e.prints = [...(e.prints ?? []), { S: fp.S, F: fp.F, D: fp.D }].slice(-PRINTS_KEPT);
+    e.prints = [...(e.prints ?? []), { S: fp.S, F: fp.F, D: fp.D, ...pathMark(path) }].slice(-PRINTS_KEPT);
   }
   if (dir) e.dir = dir;
   e.lastUsed = Date.now();
@@ -159,13 +166,15 @@ export function likeness(a, b) {
 
 /**
  * The saved exercises most like a movement, best first, with a score 0…1: the best cosine against any of the
- * exercise's fingerprints of a related size, lowered when the movement goes the other way first (up vs down).
+ * exercise's fingerprints of a related size, lowered when the movement goes the other way first (up vs down). Only
+ * fingerprints on the same angles count (path: '2d' or '3d'); an exercise known only on the other ones is not offered.
  */
-export function recognise(exercises, fp, dir = null) {
+export function recognise(exercises, fp, dir = null, path = '2d') {
   const out = [];
   for (const e of exercises) {
     let best = 0;
     for (const p of e.prints ?? []) {
+      if (pathOf(p) !== path) continue;
       const { cos, ratio } = likeness(fp, p);
       if (ratio >= 0.6 && ratio <= 1.65) best = Math.max(best, cos);
     }
@@ -248,6 +257,12 @@ export async function exportAll() {
 
 const isId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 100;
 const list = (v) => (Array.isArray(v) ? v : []);
+// a record's counter path as a backup gives it: '3d' kept, anything else dropped (2D, as before the mark)
+function onPath(r) {
+  if (!r || typeof r !== 'object' || !('counter' in r)) return r;
+  const { counter, ...rest } = r;
+  return { ...rest, ...pathMark(pathOf({ counter })) };
+}
 
 /**
  * The records of a backup (a downloaded log: one profile, format 1, or the whole device, format 2), checked: a
@@ -263,10 +278,10 @@ export function readBackup(data) {
   if (!profiles.length) return { error: 'This backup holds nobody\'s log.' };
   const ids = new Set(profiles.map((p) => p.id));
   const exercises = list(data.exercises).filter((e) => e && isId(e.id) && ids.has(e.profileId) && typeof e.name === 'string' && e.name.trim())
-    .map((e) => ({ ...e, name: e.name.trim().slice(0, 80), prints: list(e.prints) }));
+    .map((e) => ({ ...e, name: e.name.trim().slice(0, 80), prints: list(e.prints).map(onPath) }));
   const sessions = list(data.sessions).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isNum(s.start));
   const sets = list(data.sets).filter((s) => s && isId(s.id) && ids.has(s.profileId) && isId(s.sessionId) && isNum(s.time) && isNum(s.count) && s.count >= 0)
-    .map((s) => ({ ...s, missed: list(s.missed), cues: list(s.cues) }));
+    .map((s) => onPath({ ...s, missed: list(s.missed), cues: list(s.cues) }));
   const given = people.length + list(data.exercises).length + list(data.sessions).length + list(data.sets).length;
   return { profiles, exercises, sessions, sets, skipped: given - profiles.length - exercises.length - sessions.length - sets.length };
 }

@@ -8,11 +8,13 @@
 
 import * as log from './trainingLog.js';
 import { summarize, workoutsOf, nextTarget, targetText, kgText } from './coach.js';
+import { ghostSet, usualRepTime } from './motivation.js';
 
 /**
  * What the log says about an exercise, for the set under way: { id, name, unit, last (summary of the last workout
  * with it, or null), target ({ sets, reps, kg, why } or null), today (reps of the sets already done in this workout),
- * bestReps (most reps in one set before today) }.
+ * bestReps (most reps in one set before today), history (every earlier set, today's too, oldest first), ghost (the
+ * best set to race, motivation.js ghostSet, or null), usual (the usual time per rep, s, or NaN) }.
  */
 export async function exerciseContext(exerciseId, profile) {
   const e = await log.getExercise(exerciseId);
@@ -24,6 +26,7 @@ export async function exerciseContext(exerciseId, profile) {
     id: e.id, name: e.name, unit: profile.unit, last,
     target: last ? nextTarget(last, profile.unit, lastSets.some((s) => s.effort === 'hard')) : null,
     today: today.map((s) => s.count), bestReps: Math.max(0, ...before.map((s) => s.count)),
+    history: sets, ghost: ghostSet(sets), usual: usualRepTime(sets),
   };
 }
 

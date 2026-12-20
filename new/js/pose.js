@@ -13,7 +13,8 @@ import { makeRow } from './csv.js';
 import { poseQuality, summarizeQuality, setupChecks, bodyYaw } from './quality.js';
 import { createViewTracker, viewCorrection, calibrateStanding } from './calibration.js';
 import { keepCalibration, lookingWho, noteStanding } from './who.js';
-import { noteRepFrame, noteCameraFrame, renderRepCounter } from './repCounterUI.js';
+import { noteRepFrame, noteCameraFrame, renderRepCounter, setCounterPath } from './repCounterUI.js';
+import { poseAngles3D, upsideDown } from './angles3d.js';
 
 const RECENT_MS = 8000;
 const recentFrames = [];
@@ -43,19 +44,30 @@ function emaAngles(raw, ema, alpha){
   return ema;
 }
 
+// A model switch: the detection loop's frame under way (detecting) finishes before its detector is disposed, and
+// frames that come while the new one loads leave the old one alone (retiring), instead of using it disposed.
+let detecting = null, retiring = null;
+
 /**
  * Initialize pose detector based on selected model
  * @param {string} modelType - 'blazepose-heavy', 'blazepose-lite', 'movenet-lightning', or 'movenet-thunder'
  * @param {{ smoothing?: boolean }} options - smoothing off for offline analysis (it adds lag; the timing engine filters)
  */
-export async function initPoseDetector(modelType = 'movenet-lightning', { smoothing = true } = {}) {
+export async function initPoseDetector(modelType = 'movenet-lightning', options = {}) {
+  retiring = store.detector;
+  try { return await loadDetector(modelType, options); } finally { retiring = null; }
+}
+
+async function loadDetector(modelType, { smoothing = true } = {}) {
   if (store.els?.statusMsg) store.els.statusMsg.textContent = `Loading ${modelType}...`;
   if (store.detector) {
+    await detecting;
     try { await store.detector.dispose(); } catch { }
   }
 
-  // Store current model type
+  // Store current model type (and with it the angles the rep counter counts on)
   store.currentModel = modelType;
+  setCounterPath(counts3D() ? '3d' : '2d');
 
   if (modelType.startsWith('blazepose')) {
     const variant = modelType === 'blazepose-heavy' ? 'heavy' : 'lite';
@@ -105,15 +117,38 @@ export function planeAngles(pose) {
   return computePlaneAngles3D(pose, mode)?.angles ?? null;
 }
 
+/** Whether the rep counter counts on true 3D joint angles: with BlazePose Lite, the model it was measured with
+ *  (bench/model3d-bench.js). Heavy is not measured, MoveNet gives no 3D landmarks: the 2D angles.
+ *  Off: on exam2 (people never tuned on) 3D counting missed fewer reps but made more false counts and missed more
+ *  side bends than 2D, so it failed the rule set before that exam. Every model counts on 2D angles. */
+const COUNT_3D = false;
+export const counts3D = () => COUNT_3D && store.currentModel === 'blazepose-lite';
+
+/** The angles the rep counter gets for a frame: with counts3D, the pose's true 3D joint angles (js/angles3d.js), the
+ *  frame's own angles when it has no 3D landmarks; else these angles. Only the counter's input: the angles shown and
+ *  recorded stay the frame's own. */
+export function counterAngles(pose, angles) {
+  return (counts3D() && poseAngles3D(pose)) || angles;
+}
+
+/** With counts3D, after a frame whose pose is upside down in the picture the detector starts afresh (as
+ *  tools/stock-pose.mjs --unflip), so the next frame finds the person again instead of tracking the turned pose. */
+export async function unflip(pose, detector) {
+  if (!counts3D() || !pose || !upsideDown(pose)) return;
+  try { await detector?.reset?.(); } catch (err) { console.warn('detector reset', err); }
+}
+
 // Pose, angles and data capture for one frame (tFrame: the frame's own time; tVideo/now: the loop's clock).
 async function detectFrame(v, tFrame, tVideo, now) {
   try {
     const tInfer = performance.now(), detector = store.detector;
+    if (detector && detector === retiring) return;   // being replaced (initPoseDetector): no detection on it now
     const poses = await detector.estimatePoses(v);
     // the first call on a new detector compiles the GPU programs (seconds): keep it out of the readout
     if (perf.warmed === detector) { perf.dets++; perf.inferMs += performance.now() - tInfer; }
     perf.warmed = detector;
     const pose = (poses && poses[0]) ? poses[0] : null;
+    await unflip(pose, detector);
     const cal = store.calibration;
     const quality = pose ? poseQuality(pose, v.videoWidth, v.videoHeight, cal?.wFront) : null;
     setupLog.push({ ms: now, quality });
@@ -169,9 +204,9 @@ async function detectFrame(v, tFrame, tVideo, now) {
       while (recentFrames.length && recentFrames[0].t < tMin) recentFrames.shift();
     }
     // live rep count from this frame's own angles (a pose held from an earlier frame is not a new measurement)
-    noteRepFrame(tFrame, pose ? store.angRaw : null, pose);
+    noteRepFrame(tFrame, pose ? counterAngles(pose, store.angRaw) : null, pose);
     // the camera coach: what about the camera set-up keeps the count from working (live camera only)
-    if (store.isCamera) noteCameraFrame(tFrame, pose, v.videoWidth, v.videoHeight, pose ? store.angRaw2D : null);
+    if (store.isCamera) noteCameraFrame(tFrame, pose, v.videoWidth, v.videoHeight, pose ? store.angRaw2D : null, v);
   } catch (err) {
     console.warn('estimatePoses error:', err);
   }
@@ -195,7 +230,7 @@ export async function detectPoseLoop() {
     (now - (store.lastDetMs ?? 0)) >= (1000 / store.DETECT_HZ)) {
     store.lastDetMs = now;
     store.lastVF = fid;
-    await detectFrame(v, frameTime(tVideo), tVideo, now);
+    await (detecting = detectFrame(v, frameTime(tVideo), tVideo, now));
   }
 
   // --------- UI (MAIN CANVAS) ---------

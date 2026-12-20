@@ -350,6 +350,31 @@ body:not(.more-open) #installBtn.more { display: none; }
 @keyframes ringPop { 40% { transform: scale(1.07); } }
 @keyframes ringShake { 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
 
+/* the ghost: the best set at this moment, a thin cyan arc inside the count's */
+.ring-ghost { fill: none; stroke: var(--accent-2); stroke-width: 3; stroke-linecap: round; opacity: .75; stroke-dasharray: 0 271; transition: stroke-dasharray 300ms ease; }
+/* the pace: this rep's time against the usual one (the tick in the middle) */
+.stat { position: relative; }
+/* over the tile's bottom padding: showing it never changes the panel's height */
+.pace-bar { position: absolute; left: 12px; right: 12px; bottom: 4px; display: block; height: 3px; border-radius: 2px; background: var(--line); }
+.pace-bar[hidden] { display: none; }
+.pace-bar i { display: block; height: 100%; border-radius: 2px; background: var(--accent-2); transition: width 300ms ease; }
+.pace-bar[data-tone="slow"] i { background: var(--warn); }
+.pace-bar::after { content: ''; position: absolute; left: 50%; top: -2px; width: 2px; height: 7px; margin-left: -1px; border-radius: 1px; background: var(--text); }
+/* a record: a burst of light around the ring, once */
+.ring::after { content: ''; position: absolute; inset: 0; border-radius: 50%; pointer-events: none; opacity: 0; }
+.coach.record .ring::after { animation: recordBurst 1.2s ease-out 2; }
+.coach.record .ring-bg { stroke: rgba(181, 242, 61, .25); }
+.coach.record .coach-line { color: var(--accent); }
+@keyframes recordBurst {
+  0% { opacity: .9; box-shadow: 0 0 0 0 rgba(181, 242, 61, .7); }
+  100% { opacity: 0; box-shadow: 0 0 0 22px rgba(181, 242, 61, 0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .coach.bump .ring, .coach.missed .ring { animation: none; }
+  .coach.record .ring::after { animation: none; opacity: 1; box-shadow: 0 0 0 4px rgba(181, 242, 61, .5); }
+  .ring-arc, .ring-ghost, .pace-bar i { transition: none; }
+}
+
 .coach-say { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .coach-line { font-family: var(--display); font-size: 26px; line-height: 30px; font-weight: 600; color: var(--accent); }
 .coach-line:empty { display: none; }
@@ -406,6 +431,7 @@ body:not(.more-open) #installBtn.more { display: none; }
 
 /* ---- the set card ---- */
 .set-card {
+  z-index: 40;   /* over the training panel (its positioned tiles and buttons), under the bottom bar */
   left: 10px;
   right: 10px;
   bottom: 10px;
@@ -427,6 +453,10 @@ body:not(.more-open) #installBtn.more { display: none; }
 .set-card-note { color: var(--warn); }
 .set-card-feel { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; flex: 1; }
 .set-card-label { flex: 0 0 100%; font-size: 12px; color: var(--muted); }
+/* the weight asked once: last time's value, one tap to keep it */
+.set-card-ask { padding: 10px 12px; border: 1px solid var(--accent-2); border-radius: 14px; background: var(--surface-2); }
+.set-card-ask .set-card-value { flex: 1; font-size: 22px; }
+.set-card .set-card-primary { min-width: 88px; border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 700; }
 
 /* ---- bottom bar ---- */
 .tabbar {
@@ -470,6 +500,8 @@ body:not(.more-open) .tabbar button[aria-current="page"],
 .toast.error { border-color: var(--danger); background: var(--surface-2); color: var(--danger); }
 
 /* ---- overlays (workout, analysis) ---- */
+.analysis-coverage { margin: 4px 0 12px; font-size: 13px; line-height: 18px; color: var(--muted); }
+.analysis-coverage.warn { padding: 10px 12px; border: 1px solid var(--warn); border-radius: 12px; color: var(--warn); background: var(--surface-2); font-weight: 600; }
 .analysis-modal { background: var(--bg); backdrop-filter: none; }
 .analysis-header h2 { font-family: var(--display); }
 .workout-exercise, .stat-box, .chart-container { border-color: var(--line); background: var(--surface); box-shadow: none; }

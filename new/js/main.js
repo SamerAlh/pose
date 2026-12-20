@@ -90,6 +90,7 @@ function bindEls() {
     analysisOverlay: byId('analysisOverlay'),
     analysisChart: byId('analysisChart'),
     analysisSource: byId('analysisSource'),
+    analysisCoverage: byId('analysisCoverage'),
     analysisStats: byId('analysisStats'),
     analysisRhythm: byId('analysisRhythm'),
     analysisReps: byId('analysisReps'),
@@ -288,11 +289,14 @@ function stopAll() {
 window.stopAll = stopAll;
 
 // How a recording's angles were made, stored with it (CSV metadata line, report): the analysis needs the plane and
-// the calibration to measure the angles again from the keypoints.
+// the calibration to measure the angles again from the keypoints. counter: '3d' when the live rep counter counted on
+// true 3D joint angles (BlazePose Lite, repCounterUI.js setCounterPath), which are not in the rows (they keep the
+// frame's own angles); absent when it counted on those (2D).
 function recordingMeta(source) {
   const v = store.els.video, cal = store.calibration;
   return {
     source, model: store.currentModel, angles: 'clinical', plane: store.planeMode, angles3D: store.useModel3D,
+    ...(store.counter3D ? { counter: '3d' } : {}),
     calibration: cal ? { wFront: cal.wFront, created: cal.created } : null,
     frame: v?.videoWidth ? [v.videoWidth, v.videoHeight] : null,
     recorded: new Date().toISOString(),
@@ -441,15 +445,17 @@ function wireEvents() {
       keepScreenOn(true);   // the analysis pauses when the phone turns its screen off
       resetReps();
       showRepCounter(true);
-      const { rows, cancelled } = await analyzeVideoFrames(file, {
+      const { rows, cancelled, coverage } = await analyzeVideoFrames(file, {
         onProgress: (fraction, frames) => {
           if (E.statusMsg) E.statusMsg.textContent = `Analyzing every frame… ${Math.round(100 * fraction)}% (${frames} frames)`;
         },
       });
       store.recordedData = rows;
-      if (E.statusMsg) E.statusMsg.textContent = `${cancelled ? 'Stopped' : 'Done'}: ${rows.length} frames analyzed.`;
+      // how many of the file's frames were analysed: said plainly, and as a warning when it is not all of them
+      if (E.statusMsg) E.statusMsg.textContent = `${cancelled ? 'Stopped' : 'Done'}: ${coverage.text}`;
+      if (!coverage.complete && !cancelled) toast(`Analysis incomplete: ${coverage.text}`, 'error');
       if (rows.length > 5) {
-        showAnalysis(rows, recordingMeta(`${file.name} (every frame${cancelled ? ', stopped early' : ''})`));
+        showAnalysis(rows, { ...recordingMeta(`${file.name} (every frame${cancelled ? ', stopped early' : ''})`), coverage });
       }
     } catch (err) {
       toast('Video analysis error: ' + err.message, 'error');

@@ -71,6 +71,8 @@ export const store = {
   EMA_ALPHA: 0.3,
   planeMode: 'side',
   useModel3D: false,
+  // the rep counter counts on true 3D joint angles (BlazePose Lite; repCounterUI.js setCounterPath)
+  counter3D: false,
   planeScores: {},
   planeOrientation: { frontness: NaN, sideness: NaN, yaw: NaN },
   // the person's own proportions (calibration.js), the capture in progress, and the current view correction

@@ -11,11 +11,21 @@
 // With the camera, what about its set-up keeps the app from counting ("Step back: your feet are cut off",
 // cameraCoach.js) takes the coach line while the problem lasts, and is spoken once per kind in a camera session, when
 // the person is still (not during a rep).
-// Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js).
+// From the person's own history of the exercise only (motivation.js; nothing new without history): a thin second
+// arc on the ring, their best set at the same moment of the set (the ghost); a slim bar under the pace, this rep's
+// time against their usual time per rep; "One more" said once a set, level with last time's count or one short of
+// their record; and a short celebration when the set beats the record (most reps at this weight or heavier).
+// Fed by the detection loop (pose.js) and the frame-by-frame video analysis (videoAnalysis.js). With BlazePose Lite
+// the counter is fed true 3D joint angles (pose.js counterAngles) and counts with its 3D options (COUNTER_3D), names
+// from the 3D list (exerciseLibrary.js EXERCISES_3D, workoutUI.js); the camera coach stays on the 2D angles.
 
-import { createRepCounter } from './repCounter.js';
+import { store } from './store.js';
+import { createRepCounter, COUNTER_3D } from './repCounter.js';
 import { createCameraCoach } from './cameraCoach.js';
-import { noteSetDone, noteWorkoutRep, resetWorkoutRun, identifyExercise } from './workoutUI.js';
+import { createLightMeter } from './light.js';
+import { noteSetDone, noteWorkoutRep, resetWorkoutRun, identifyExercise, weightNow } from './workoutUI.js';
+import { ghostCount, recordReps, oneMore, oneMoreWords } from './motivation.js';
+import { toKg, weightText } from './trainingLog.js';
 import { angleConfidence } from './angles.js';
 import * as log from './trainingLog.js';
 import { exerciseContext, repLine, setLine, startLine } from './liveCoach.js';
@@ -24,7 +34,7 @@ import {
   formatTiming, TEMPO_PARTS,
 } from './tempo.js';
 
-const counter = createRepCounter();
+let counter = createRepCounter();
 const JOINT = {
   AL: 'left shoulder', AR: 'right shoulder', EL: 'left elbow', ER: 'right elbow', HL: 'left hip', HR: 'right hip',
   KL: 'left knee', KR: 'right knee', TL: 'trunk', TR: 'trunk',
@@ -33,6 +43,7 @@ const PART = { A: 'shoulder', E: 'elbow', H: 'hip', K: 'knee', T: 'trunk' };
 const NOTE_SHOWN = 4;   // s a "not full" note, a tip or a tempo note stays up
 const VOICE_KEY = 'poseTracker.repVoice';
 const RING = 2 * Math.PI * 52;   // the ring's circumference (r = 52 in its viewBox)
+const RING_GHOST = 2 * Math.PI * 43;   // the ghost's arc, inside it
 const POSE_PARTS = new Set(['nose', 'left_shoulder', 'right_shoulder', 'left_elbow', 'right_elbow', 'left_wrist',
   'right_wrist', 'left_hip', 'right_hip', 'left_knee', 'right_knee', 'left_ankle', 'right_ankle']);
 let el = null, shownKey = '', plotKey = '', voice = false, target = loadTarget();
@@ -45,8 +56,11 @@ let known = new Map(), words = null, rested = null, lastTrack = null, tip = null
 let saidCount = null, naming = null;
 // the camera coach: on during a camera session; what the counter knows of the exercise (its fingerprint, the time of
 // its last rep), the advice shown, the kinds of advice already spoken in this camera session
-const cameraCoach = createCameraCoach();
+const cameraCoach = createCameraCoach(), lightMeter = createLightMeter();
 let coachOn = false, coachKnow = null, advice = null, spoken = new Set();
+// the set under way (setRun), for the ghost and the record: { key, far (its first rep's far point, s), lags (s from a rep's far
+// point to its count), kg (the weight it is done with), record, lastCount, said ("one more" said), beat (the record) }
+let setRun = null, cheer = null;
 
 export function initRepCounterUI() {
   const byId = (id) => document.getElementById(id);
@@ -57,6 +71,7 @@ export function initRepCounterUI() {
     tempoText: byId('repTempoText'), arc: byId('repArc'), of: byId('repOf'), line: byId('coachLine'), sub: byId('coachSub'),
     pace: byId('statPace'), paceD: byId('statPaceD'), rangeK: byId('statRangeK'), range: byId('statRange'), rangeD: byId('statRangeD'),
     tempoK: byId('statTempoK'), tempoV: byId('statTempo'), tempoD: byId('statTempoD'),
+    ghost: byId('repGhost'), paceBar: byId('statPaceBar'), paceFill: byId('statPaceFill'),
     plot: byId('repPlot'), plotTitle: byId('repPlotTitle'), plotNote: byId('repPlotNote'),
     save: byId('tempoSave'), off: byId('tempoOff'), inputs: Object.fromEntries(TEMPO_PARTS.map((k) => [k, byId(`tempo_${k}`)])),
   };
@@ -161,16 +176,18 @@ export function noteRepFrame(t, angles, pose) {
 export function startCameraCoach() {
   coachOn = true;
   cameraCoach.reset();
+  lightMeter.reset();
   coachKnow = advice = null;
   spoken = new Set();
   shownKey = '';
 }
 
 /** One frame of the live camera (not a video file) for the camera coach: the pose (null: nobody found), the frame's
- *  size and the angles measured in it. */
-export function noteCameraFrame(t, pose, width, height, angles) {
+ *  size, the angles measured in it, and the video (its brightness is measured about once a second). */
+export function noteCameraFrame(t, pose, width, height, angles, source = null) {
   if (!coachOn) return;
-  advice = cameraCoach.push(t, pose, width, height, { angles, fp: coachKnow?.fp, lastRep: coachKnow?.lastRep });
+  const light = source ? lightMeter.measure(source, t) : null;
+  advice = cameraCoach.push(t, pose, width, height, { angles, fp: coachKnow?.fp, lastRep: coachKnow?.lastRep, light });
   // said once per kind, while the person is still, and never over the count
   if (advice && voice && !spoken.has(advice.kind) && cameraCoach.calm() && !speechSynthesis.speaking) {
     spoken.add(advice.kind);
@@ -230,6 +247,7 @@ async function handleEvent(ev) {
   // a rep counted in the same frame as this one that was not full (a shallow one the next rep confirmed)
   const along = st.graded && st.graded !== ev && st.graded.countedAt === ev.countedAt ? st.graded : null;
   words = repLine(slot?.ctx ?? null, { count: n, setNo: ev.set });
+  await motivate(ev, st, slot?.ctx ?? null);
   shownKey = '';
   if (!voice) return;
   // The count is said once: while the exercise's name is being looked up (its first reps come in together), by the
@@ -242,6 +260,58 @@ async function handleEvent(ev) {
   const lead = first || ev.newExercise || ev.backTo ? (name ? `${name}. ` : ev.newExercise ? 'New exercise. ' : ev.backTo ? `Exercise ${ev.exercise} again. ` : '') : '';
   const after = ev.cue ?? (along ? `Rep ${along.n}: ${along.cue}` : null) ?? ev.tip ?? words.say;
   speak(`${lead}${n}${after ? `. ${after}` : ''}`);
+}
+
+// The set's clock and the person's numbers for it (at its first rep), then "one more" and the record at each rep.
+async function motivate(ev, st, ctx) {
+  const key = `${ev.exercise}:${ev.set}`;
+  if (setRun?.key !== key) {
+    // the first rep's far point: this rep's, less the times between the set's reps so far
+    const reps = st.track?.reps ?? [];
+    const since = reps.filter((r) => r.n > 1 && r.n <= ev.n).reduce((a, r) => a + (Number.isFinite(r.duration) ? r.duration : 0), 0);
+    setRun = { key, far: Number.isFinite(ev.tFar) ? ev.tFar - since : NaN, lags: [], kg: 0, record: 0, lastCount: 0, said: false, beat: false, ready: null };
+  }
+  if (Number.isFinite(ev.countedAt) && Number.isFinite(ev.tFar)) setRun.lags.push(ev.countedAt - ev.tFar);
+  if (!ctx) return;
+  // the person's numbers, once the log knows the exercise (the set's first reps can come in before it does); events
+  // that come in meanwhile wait for the same look-up
+  const run = setRun;
+  run.ready ??= (async () => {
+    const w = await weightNow(ev.exercise).catch(() => null);
+    Object.assign(run, { kg: toKg(w), unit: ctx.unit, record: recordReps(ctx.history, toKg(w)), lastCount: ctx.last?.counts[ev.set - 1] ?? 0 });
+  })();
+  await run.ready;
+  if (setRun !== run) return;
+  const n = st.count;
+  if (setRun.record > 0 && n > setRun.record && !setRun.beat) {
+    // the set beats the record: said and shown once
+    setRun.beat = true;
+    const at = setRun.kg > 0 ? ` at ${weightText({ value: setRun.kg, unit: 'kg' }, setRun.unit)}` : '';
+    cheer = { t: st.t, main: 'New record', sub: `${n} reps${at}: more than any set before (${setRun.record}).` };
+    words = { ...words, say: 'New record' };
+    celebrate();
+    return;
+  }
+  // repLine's "new best" counts every earlier set, lighter ones too: the record here is at this weight or heavier
+  if (/best/i.test(words?.say ?? '')) words = { ...words, say: null };
+  const kind = setRun.said ? null : oneMore(n, { record: setRun.record, lastCount: setRun.lastCount });
+  if (kind) {
+    setRun.said = true;
+    const w = oneMoreWords(kind, setRun);
+    // the target reached in the same rep: both are said ("Target reached. One more for a record")
+    const reached = words?.main === 'Target reached' && words.say;
+    words = { ...words, sub: w.sub, say: reached ? `${words.say}. ${w.say}` : w.say };
+  }
+}
+
+// a short celebration on the ring (none of its motion with prefers-reduced-motion: app.css)
+function celebrate() {
+  if (!el) return;
+  el.box.classList.remove('record');
+  void el.box.offsetWidth;
+  el.box.classList.add('record');
+  clearTimeout(celebrate.timer);
+  celebrate.timer = setTimeout(() => el?.box.classList.remove('record'), 2400);
 }
 
 /** The end of a session (camera stopped): the set under way is closed (and saved when long enough). */
@@ -275,6 +345,7 @@ const deg = (v) => (Number.isFinite(v) ? `${Math.round(v)}°` : '–');
 const secs = (v) => (Number.isFinite(v) ? `${v.toFixed(1)} s` : '–');
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const mean = (a) => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : NaN);
+const median = (a) => { const v = a.filter(Number.isFinite).sort((x, y) => x - y); return v.length ? v[v.length >> 1] : NaN; };
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 // "knee 70°, aim 95°"
@@ -304,8 +375,11 @@ export function renderRepCounter() {
   const graded = active && s.graded && s.t - (s.graded.countedAt ?? s.graded.t) < NOTE_SHOWN ? s.graded : null;
   const tipNow = tip && s.t - tip.t < NOTE_SHOWN ? tip : null;
   const tNote = tempoNote && s.t - tempoNote.t < NOTE_SHOWN ? tempoNote : null;
+  const cheerNow = active && cheer && s.t - cheer.t < NOTE_SHOWN ? cheer : null;
   let main = '', sub = '', note = '', tone = '';
-  if (graded) {
+  if (cheerNow) {
+    main = cheerNow.main; sub = cheerNow.sub;
+  } else if (graded) {
     main = graded.cue; sub = `Counted, not full · ${missText(graded)}`; note = `Rep ${graded.n} not full: ${graded.cue}`; tone = 'warn';
   } else if (tipNow) {
     main = tipNow.cue; tone = 'warn';
@@ -331,7 +405,13 @@ export function renderRepCounter() {
   const tr = lastTrack?.exercise === s.exercise ? lastTrack : null, reps = tr?.reps ?? [], last = reps[reps.length - 1];
   const durs = reps.map((r) => r.duration).filter(Number.isFinite), avg = mean(durs);
   const tOk = tempo && tempo.exercise === s.exercise && (active || done) ? tempo : null;
-  const key = [exercise, count, goal, label, main, sub, tone, active, last?.far, last?.duration, avg, tOk?.n, tOk?.ok, s.done.join(), s.others.length].join('|');
+  // the ghost: the best set's count at this moment of the set (with the same delay from a rep to its count)
+  const ghost = active && ctx?.ghost && setRun?.key === `${s.exercise}:${s.set}` && Number.isFinite(setRun.far)
+    ? ghostCount(ctx.ghost, s.t - setRun.far - (median(setRun.lags) || 0)) : null;
+  const ghostOf = goal || Math.max(ctx?.ghost?.count ?? 0, count);
+  // the pace: this rep's time against the usual time per rep
+  const usual = ctx?.usual, pace = active && usual > 0 && Number.isFinite(last?.duration) ? last.duration / usual : null;
+  const key = [exercise, count, goal, label, main, sub, tone, active, last?.far, last?.duration, avg, tOk?.n, tOk?.ok, s.done.join(), s.others.length, ghost, ghostOf, pace].join('|');
   if (key !== shownKey) {
     shownKey = key;
     el.exercise.textContent = exercise;
@@ -340,12 +420,27 @@ export function renderRepCounter() {
     el.of.textContent = goal ? `of ${goal}` : count === 1 ? 'rep' : 'reps';
     el.arc.style.strokeDasharray = `${RING * Math.min(1, goal ? count / goal : 0)} ${RING}`;
     el.box.classList.toggle('reached', goal > 0 && count >= goal);
+    if (el.ghost) {
+      el.ghost.style.display = ghost != null ? '' : 'none';
+      el.ghost.style.strokeDasharray = `${RING_GHOST * Math.min(1, ghost != null && ghostOf ? ghost / ghostOf : 0)} ${RING_GHOST}`;
+      el.ghost.dataset.count = ghost ?? '';
+      el.ghost.querySelector('title').textContent = ghost != null ? `Your best set (${ctx.ghost.count}) was at ${ghost} by now` : '';
+    }
+    if (el.paceBar) {
+      el.paceBar.hidden = pace == null;
+      if (pace != null) {
+        el.paceFill.style.width = `${Math.round(100 * Math.min(1, pace / 2))}%`;
+        el.paceBar.dataset.tone = pace > 1.25 ? 'slow' : pace < 0.8 ? 'fast' : 'usual';
+        el.paceBar.title = `This rep ${last.duration.toFixed(1)} s, your usual ${usual.toFixed(1)} s`;
+        el.paceBar.setAttribute('aria-label', el.paceBar.title);
+      }
+    }
     el.line.textContent = main;
     el.line.dataset.tone = tone;
     el.sub.textContent = sub;
     el.miss.textContent = note;
     el.pace.textContent = secs(last?.duration);
-    el.paceD.textContent = durs.length >= 2 ? `average ${avg.toFixed(1)} s` : 'per rep';
+    el.paceD.textContent = pace != null ? `usual ${usual.toFixed(1)} s` : durs.length >= 2 ? `average ${avg.toFixed(1)} s` : 'per rep';
     el.rangeK.textContent = tr ? cap(PART[tr.joint]) : 'Range';
     el.range.textContent = deg(last?.far);
     el.rangeD.textContent = tr ? `first reps ${deg(tr.first.far)}` : '';
@@ -447,6 +542,19 @@ function drawPlot(tr) {
   el.plotNote.textContent = notes.join(' ');
 }
 
+/**
+ * The angles the counter is fed: '3d' (true 3D joint angles: the counter's COUNTER_3D options, names from
+ * EXERCISES_3D) or '2d' (the frame's own angles, the default). Set when a pose model is loaded (pose.js
+ * initPoseDetector); a change recreates the counter and counts from zero, as Reset does (a set under way is dropped).
+ */
+export function setCounterPath(path) {
+  const on = path === '3d';
+  if (on === store.counter3D) return;
+  store.counter3D = on;
+  counter = on ? createRepCounter(COUNTER_3D) : createRepCounter();
+  resetReps();
+}
+
 /** Count from zero (new session, new recording, or the reset button). */
 export function resetReps() {
   counter.reset();
@@ -455,7 +563,7 @@ export function resetReps() {
   dirs = new Map();
   known = new Map();
   tempo = tempoNote = words = rested = lastTrack = tip = null;
-  saidCount = naming = null;
+  saidCount = naming = setRun = cheer = null;
   cameraCoach.reset();
   coachKnow = advice = null;
   shownKey = plotKey = '';

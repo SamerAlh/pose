@@ -167,7 +167,14 @@
             <span id="setCardReps" class="set-card-value">0 reps</span>
             <button id="setCardPlus" type="button" aria-label="One rep more">+</button>
           </div>
-          <div class="set-card-row">
+          <!-- the weight, asked once per exercise and workout: last time's, confirmed with one tap or changed -->
+          <div id="setCardAsk" class="set-card-row set-card-ask" hidden>
+            <span class="set-card-label" id="setCardAskLabel">Weight for this exercise today</span>
+            <strong id="setCardAskValue" class="set-card-value"></strong>
+            <button id="setCardAskYes" type="button" class="set-card-primary">Yes</button>
+            <button id="setCardAskChange" type="button" class="set-card-link">change</button>
+          </div>
+          <div id="setCardWeightRow" class="set-card-row">
             <button id="setCardWMinus" type="button" aria-label="Less weight">−</button>
             <input id="setCardWeight" type="number" min="0" max="1000" step="0.5" inputmode="decimal" aria-label="Weight" />
             <button id="setCardUnit" type="button" class="set-card-unit" title="Switch between kg and lb">kg</button>
@@ -196,6 +203,8 @@
             <svg viewBox="0 0 120 120" aria-hidden="true">
               <circle class="ring-bg" cx="60" cy="60" r="52"></circle>
               <circle id="repArc" class="ring-arc" cx="60" cy="60" r="52" transform="rotate(-90 60 60)"></circle>
+              <!-- the ghost: the person's best set of this exercise at the same moment (js/motivation.js) -->
+              <circle id="repGhost" class="ring-ghost" cx="60" cy="60" r="43" transform="rotate(-90 60 60)" style="display:none"><title></title></circle>
             </svg>
             <div class="ring-in">
               <div id="repCount" class="rep-count" aria-live="polite">0</div>
@@ -209,7 +218,7 @@
           </div>
         </div>
         <div class="coach-stats">
-          <div class="stat"><span class="stat-k">Pace</span><span id="statPace" class="stat-v">–</span><span id="statPaceD" class="stat-d"></span></div>
+          <div class="stat"><span class="stat-k">Pace</span><span id="statPace" class="stat-v">–</span><span id="statPaceBar" class="pace-bar" role="img" hidden><i id="statPaceFill"></i></span><span id="statPaceD" class="stat-d"></span></div>
           <div class="stat"><span id="statRangeK" class="stat-k">Range</span><span id="statRange" class="stat-v">–</span><span id="statRangeD" class="stat-d"></span></div>
           <div class="stat"><span id="statTempoK" class="stat-k">Tempo</span><span id="statTempo" class="stat-v">–</span><span id="statTempoD" class="stat-d"></span></div>
         </div>
@@ -308,6 +317,8 @@
         </div>
       </div>
       <p id="analysisSource" class="hint"></p>
+      <!-- the frames analysed against the frames of the file (Analyze a video, js/videoAnalysis.js) -->
+      <p id="analysisCoverage" class="analysis-coverage" role="status" hidden></p>
 
       <div class="chart-container">
         <p class="hint">Scroll or pinch to zoom, drag to pan. Click a name to show or hide it (left solid, right dashed);

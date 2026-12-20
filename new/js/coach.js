@@ -3,10 +3,11 @@
 // workout that had the same exercise, the records it set, and at most two suggestions for next time. Plain rules that
 // can be explained (no AI). Reps and weights are what was counted (and corrected) and entered; range and tempo are
 // measured, so a change in them is only reported when it is larger than their measurement error (5° of range, 0.3 s of
-// a phase). Range of motion is a 2D angle: it compares well only with the camera at the same place.
+// a phase). Range of motion is a 2D angle: it compares well only with the camera at the same place. With BlazePose
+// Lite it is a 3D angle (sets marked counter: '3d'): a range is compared only with one on the same angles.
 // No DOM.
 
-import { toKg, KG_PER_LB, STEP } from './trainingLog.js';
+import { toKg, KG_PER_LB, STEP, pathOf } from './trainingLog.js';
 import { phaseWords } from './tempo.js';
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -40,6 +41,12 @@ export function byExercise(sets) {
   return [...groups.values()];
 }
 
+// the angles the sets' ranges were measured on: '2d', '3d', 'mixed', or null without a range
+function rangePath(sets) {
+  const paths = new Set(sets.filter((s) => isNum(s.depth?.deg)).map(pathOf));
+  return paths.size > 1 ? 'mixed' : paths.size ? [...paths][0] : null;
+}
+
 /** One exercise's sets in one workout, summed up (weights in kg). */
 export function summarize(sets) {
   const kgs = sets.map((s) => toKg(s.weight)), top = Math.max(0, ...kgs);
@@ -56,7 +63,9 @@ export function summarize(sets) {
     missed: sum(sets.map((s) => s.missed?.length ?? 0)),
     notFull: sum(sets.map((s) => s.cues?.length ?? 0)),
     cues: sets.flatMap((s) => [...(s.missed ?? []), ...(s.cues ?? [])]),
-    range: median(sets.map((s) => s.depth?.deg)),
+    // range on the angles the sets were counted on (rangePath '2d' or '3d'); none when the workout mixed both
+    range: rangePath(sets) === 'mixed' ? NaN : median(sets.map((s) => s.depth?.deg)),
+    rangePath: rangePath(sets),
     joint: sets.find((s) => s.depth)?.depth.joint ?? null,
     out: median(sets.map((s) => s.tempo?.out)),
     back: median(sets.map((s) => s.tempo?.back)),
@@ -83,7 +92,9 @@ export function changes(now, before, unit) {
   } else if (now.reps !== before.reps || now.sets !== before.sets) {
     out.push({ text: `sets × reps ${before.counts.join(', ')} → ${now.counts.join(', ')}`, tone: now.reps > before.reps ? 'up' : now.reps < before.reps ? 'down' : 'same' });
   }
-  if (isNum(now.range) && isNum(before.range) && now.joint === before.joint && Math.abs(now.range - before.range) >= RANGE_STEP) {
+  // degrees compare only on the same angles: a 3D range never against a 2D one
+  if (isNum(now.range) && isNum(before.range) && now.joint === before.joint && now.rangePath === before.rangePath
+      && Math.abs(now.range - before.range) >= RANGE_STEP) {
     out.push({ text: `range (${JOINT[now.joint]}) ${Math.round(before.range)}° → ${Math.round(now.range)}°`, tone: now.range > before.range ? 'up' : 'down' });
   }
   const words = phaseWords(now.dir ?? before.dir);
