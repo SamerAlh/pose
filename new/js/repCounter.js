@@ -26,9 +26,11 @@
 // position (a hold at the far position does not end it).
 // Count first, judge after. A rep is one movement out and back that belongs to a run of alike movements; every one
 // counts. Judging says which exercise it belongs to, and grades it; it never takes a rep of the exercise off the
-// count. (Two exceptions. Leaving the exercise: a movement that is not full, after a pause in the set's rhythm, counts
+// count. (Three exceptions. Leaving the exercise: a movement that is not full, after a pause in the set's rhythm, counts
 // only when the next rep follows in the rhythm: lowering the weights after the last rep is no rep. And a movement
-// that is not full and much quicker at its far end than the reps: a lunge's step forward is no rep.) A rep the sides
+// that is not full and much quicker at its far end than the reps: a lunge's step forward is no rep. And one that did
+// not start back at the start position, far sooner after the last rep than the rhythm: that rep's far end again, a
+// bounce or the keypoints dipping there.) A rep the sides
 // did not find between two reps (two intervals apart) is looked for again along the exercise's movement, as the
 // set's first reps are (see Exercises), and counts when it is that movement in the run's rhythm. Each movement is
 // compared with the exercise's reference (its last full reps: which joints move, how far, from where). The same
@@ -158,6 +160,11 @@ export const COUNTER_DEFAULTS = {
   // share of the time the last reps did is no rep: a lunge's step forward bends the knee a little, and quickly (MM-Fit
   // dev: 33 fewer extras for 2 more missed; 0.5 missed 3 more and removed no more extras)
   quickVisit: 0.4,
+  // A movement not started back at the start position, its far point sooner than this share of the set's rhythm
+  // after the last rep's, is that rep's far phase again (a bounce, keypoints dipping while a limb is hidden), no rep
+  // (Mendeley tuning: 10 and 4 fewer extras on the two captures for 2 and 1 more missed; 0.3 removed 5 and 1, 0.5
+  // missed 10 more)
+  bounceGap: 0.4,
   // leaving the exercise: lowering the weights, standing up after the last rep move the same joints the same way, but
   // not as a full rep, and after a pause in the set's rhythm. A movement that is not full and comes after a pause
   // longer than this many of the set's typical intervals between reps (one missed rep leaves about 2; the rhythm
@@ -1313,6 +1320,16 @@ export function createRepCounter(options = {}) {
       if (cmp.same && cmp.ratio < o.minDepth && cur.length >= 3 && visit(c) < o.quickVisit * median(cur.slice(-5).map(visit))) {
         c.status = 'quick';
         return null;
+      }
+      // A movement of the exercise that did not start back at the start position, its far point much sooner after
+      // the last rep's than the set's rhythm: the last rep's far phase again (a bounce at the far end, or the
+      // keypoints dipping there while a limb is hidden), no new rep.
+      if (cmp.same && cur.length >= 2 && o.bounceGap > 0) {
+        const last = cur.slice(-6), gap = median(last.slice(1).map((r, i) => r.tFar - last[i].tFar));
+        if (c.tFar - cur[cur.length - 1].tFar < o.bounceGap * gap && fault(c.fp, ref, cmp, o)?.cue === 'return') {
+          c.status = 'bounce';
+          return null;
+        }
       }
       if (cmp.same || (cmp.blind && blindRep(c, cmp))) { pending = []; return countOrHold(c, ref, ex.anchor); }
       // One side seeing the exercise's movement from its far end took the far position for the start: it is turned
