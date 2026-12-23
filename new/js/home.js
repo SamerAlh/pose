@@ -27,6 +27,9 @@ export function dayWords(t, now = Date.now()) {
   return `on ${new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`;
 }
 
+/** "No workouts this week yet.", "1 workout this week.", "3 workouts this week." */
+export const weekWords = (n) => (n === 0 ? 'No workouts this week yet.' : `${n} ${n === 1 ? 'workout' : 'workouts'} this week.`);
+
 function hello(name, now = new Date()) {
   const h = now.getHours(), part = h < 5 ? 'Good evening' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
   return name && name !== 'Me' ? `${part}, ${name}` : part;
@@ -65,12 +68,15 @@ export async function renderHome() {
   const sets = await log.setsOfProfile(profile.id);
   // this week (Monday first): the days with at least one set
   const monday = startOfDay(now) - ((new Date(now).getDay() + 6) % 7) * DAY;
-  const trained = new Set(sets.filter((s) => s.time >= monday).map((s) => Math.floor((startOfDay(s.time) - monday) / DAY)));
-  const today = Math.floor((startOfDay(now) - monday) / DAY);
+  // the day's number by calendar date (Monday = 0), so a clock change does not shift a day
+  const dayNo = (t) => Math.round((startOfDay(t) - monday) / DAY);
+  const trained = new Set(sets.filter((s) => s.time >= monday).map((s) => dayNo(s.time)));
+  const today = dayNo(now);
   el.week.replaceChildren(...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d, i) => {
     const cell = node('div', null, `week-day${trained.has(i) ? ' done' : ''}${i === today ? ' today' : ''}`);
     const dot = node('span', null, 'week-dot');
     if (trained.has(i)) dot.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check"></use></svg>';
+    cell.setAttribute('aria-label', `${d}${trained.has(i) ? ', trained' : ''}`);
     cell.append(node('span', d, 'week-name'), dot);
     return cell;
   }));
@@ -88,7 +94,7 @@ export async function renderHome() {
   // the last workout: its exercises, each with today's target
   const lastTime = sets[sets.length - 1].time, lastSession = sets[sets.length - 1].sessionId;
   const workouts = new Set(sets.filter((s) => s.time >= monday).map((s) => s.sessionId)).size;
-  el.sub.textContent = `Last workout ${dayWords(lastTime, now)}. ${workouts === 0 ? 'None' : workouts} ${workouts === 1 ? 'workout' : 'workouts'} this week.`;
+  el.sub.textContent = `Last workout ${dayWords(lastTime, now)}. ${weekWords(workouts)}`;
   const exercises = new Map((await log.exercisesOf(profile.id)).map((e) => [e.id, e]));
   const cards = [];
   for (const g of byExercise(sets.filter((s) => s.sessionId === lastSession))) {

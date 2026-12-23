@@ -233,45 +233,120 @@ function nameControl(g) {
   return wrap;
 }
 
+// ---- history: one card per exercise, a small chart of the progress, the workouts as a short list ----
+
+const SVG = 'http://www.w3.org/2000/svg';
+function svgNode(tag, attrs = {}, text) {
+  const e = document.createElementNS(SVG, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const shortDay = (t) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+
+/** The workouts of an exercise, oldest first, each marked with the records it set (more reps in a set, a heavier weight). */
+export function progressRows(summaries) {
+  const rows = [...summaries].sort((a, b) => a.time - b.time);
+  let reps = 0, kg = 0;
+  return rows.map((r, i) => {
+    const best = Math.max(0, ...r.counts), newReps = i > 0 && best > reps, newKg = i > 0 && r.topKg > kg && kg > 0;
+    reps = Math.max(reps, best); kg = Math.max(kg, r.topKg);
+    return { ...r, best, newReps, newKg };
+  });
+}
+
+// the chart: best reps in a set (lime) and the heaviest weight (cyan), each on its own scale; a ring marks a record
+function progressChart(rows, unit) {
+  const W = 320, H = 112, L = 10, R = 10, T = 12, B = 22;
+  const n = rows.length, x = (i) => (n === 1 ? W / 2 : L + (i * (W - L - R)) / (n - 1));
+  const svg = svgNode('svg', { viewBox: `0 0 ${W} ${H}`, class: 'hist-chart', role: 'img' });
+  const toUnit = (kg) => (unit === 'lb' ? kg / log.KG_PER_LB : kg);
+  const lines = [
+    { cls: 'reps', vals: rows.map((r) => r.best), rec: rows.map((r) => r.newReps) },
+  ];
+  if (rows.some((r) => r.topKg > 0)) lines.push({ cls: 'kg', vals: rows.map((r) => (r.topKg > 0 ? toUnit(r.topKg) : null)), rec: rows.map((r) => r.newKg) });
+  svg.append(svgNode('line', { x1: L, x2: W - R, y1: H - B, y2: H - B, class: 'hist-axis' }));
+  for (const l of lines) {
+    const real = l.vals.filter((v) => v != null), lo = Math.min(...real), hi = Math.max(...real);
+    const y = (v) => (hi === lo ? (T + H - B) / 2 : H - B - 6 - ((v - lo) / (hi - lo)) * (H - B - T - 6));
+    const pts = l.vals.map((v, i) => (v == null ? null : [x(i), y(v)]));
+    let d = '', pen = false;
+    pts.forEach((p) => { if (!p) { pen = false; return; } d += `${pen ? 'L' : 'M'}${p[0].toFixed(1)} ${p[1].toFixed(1)}`; pen = true; });
+    if (n > 1) svg.append(svgNode('path', { d, class: `hist-line ${l.cls}` }));
+    pts.forEach((p, i) => {
+      if (!p) return;
+      if (l.rec[i]) svg.append(svgNode('circle', { cx: p[0], cy: p[1], r: 7, class: 'hist-record' }));
+      svg.append(svgNode('circle', { cx: p[0], cy: p[1], r: 3.5, class: `hist-dot ${l.cls}` }));
+    });
+  }
+  svg.append(svgNode('text', { x: x(0), y: H - 5, class: 'hist-label', 'text-anchor': n === 1 ? 'middle' : 'start' }, shortDay(rows[0].time)));
+  if (n > 1) svg.append(svgNode('text', { x: x(n - 1), y: H - 5, class: 'hist-label', 'text-anchor': 'end' }, shortDay(rows[n - 1].time)));
+  const reps = rows.map((r) => r.best), kgs = rows.filter((r) => r.topKg > 0).map((r) => r.topKg);
+  svg.setAttribute('aria-label', `Progress over ${n} ${n === 1 ? 'workout' : 'workouts'}: best set from ${reps[0]} to ${reps[n - 1]} reps`
+    + (kgs.length ? `, heaviest weight from ${kgText(kgs[0], unit)} to ${kgText(kgs[kgs.length - 1], unit)}` : '') + '.');
+  return svg;
+}
+
+function historyCard(ex, summaries) {
+  const rows = progressRows(summaries), shown = rows.slice(-12), newest = [...shown].reverse();
+  const box = node('section', null, 'hist-card');
+  const head = node('div', null, 'hist-head');
+  const last = rows[rows.length - 1];
+  head.append(node('h3', ex.name), node('span', `${last.best} reps${last.topKg > 0 ? ` · ${kgText(last.topKg, profile.unit)}` : ''}`, 'hist-now'));
+  box.append(head);
+  const chart = node('div', null, 'hist-chart-box');
+  chart.append(progressChart(shown, profile.unit));
+  const legend = node('div', null, 'hist-legend');
+  legend.append(node('span', 'Best set (reps)', 'hist-key reps'));
+  if (shown.some((r) => r.topKg > 0)) legend.append(node('span', `Heaviest (${profile.unit})`, 'hist-key kg'));
+  if (shown.some((r) => r.newReps || r.newKg)) legend.append(node('span', 'New best', 'hist-key rec'));
+  chart.append(legend);
+  box.append(chart);
+  const list = node('ul', null, 'hist-list');
+  for (const r of newest) {
+    const li = node('li', null, 'hist-row'), w = phaseWords(r.dir);
+    const top = node('div', null, 'hist-row-top');
+    top.append(node('span', day(r.time), 'hist-date'), node('span', r.topKg > 0 ? kgText(r.topKg, profile.unit) : 'no weight', 'hist-kg'));
+    const mid = node('div', null, 'hist-row-mid');
+    mid.append(node('span', r.counts.join(' · '), 'hist-sets'));
+    if (r.newReps || r.newKg) mid.append(node('span', `★ New best · ${r.newReps && r.newKg ? 'reps and weight' : r.newReps ? 'reps' : 'weight'}`, 'hist-badge'));
+    li.append(top, mid);
+    const more = [];
+    if (isNum(r.range)) more.push(`${JOINT[r.joint]} ${Math.round(r.range)}°${r.rangePath === '3d' ? ' (3D)' : ''}`);
+    if (isNum(r.out)) more.push(`${w.out} ${r.out.toFixed(1)} · ${w.back} ${r.back.toFixed(1)} s`);
+    if (r.volumeKg > 0) more.push(`volume ${kgText(r.volumeKg, profile.unit)}`);
+    if (more.length) li.append(node('div', more.join(' · '), 'hist-more'));
+    list.append(li);
+  }
+  box.append(list);
+  const heaviest = Math.max(0, ...rows.map((r) => r.topKg)), mostReps = Math.max(0, ...rows.flatMap((r) => r.counts));
+  const best = Math.max(0, ...rows.map((r) => r.best1rm));
+  const rec = [];
+  if (heaviest > 0) rec.push(`heaviest ${kgText(heaviest, profile.unit)}`);
+  rec.push(`most reps in a set ${mostReps}`);
+  if (best > 0) rec.push(`best estimated max ${kgText(best, profile.unit)}`);
+  box.append(node('div', `Records: ${rec.join(' · ')} · ${rows.length} ${rows.length === 1 ? 'workout' : 'workouts'}`, 'hist-records'));
+  return box;
+}
+
 async function renderHistory() {
   el.title.textContent = 'History';
   const exercises = await log.exercisesOf(profile.id);
-  if (!exercises.length) return [node('p', 'No named exercises yet. Name an exercise on the card after a set, or in the workout summary.', 'hint'), backupBox()];
-  const out = [];
+  const out = [], cards = [];
   for (const ex of exercises) {
     const sets = await log.setsOfExercise(ex.id);
     if (!sets.length) continue;
     const bySession = new Map();
     for (const s of sets) { if (!bySession.has(s.sessionId)) bySession.set(s.sessionId, []); bySession.get(s.sessionId).push(s); }
-    const rows = [...bySession.values()].map((g) => summarize(g)).sort((a, b) => b.time - a.time);
-    const box = node('section', null, 'workout-exercise');
-    box.append(node('h3', ex.name));
-    const table = node('table', null, 'analysis-table');
-    const head = node('tr');
-    for (const h of ['Date', 'Reps per set', 'Weight', 'Volume', 'Range', 'Tempo']) head.append(node('th', h));
-    const thead = node('thead');
-    thead.append(head);
-    table.append(thead);
-    const body = node('tbody');
-    for (const r of rows.slice(0, 12)) {
-      const tr = node('tr'), w = phaseWords(r.dir);
-      for (const c of [day(r.time), r.counts.join(', '), r.topKg > 0 ? kgText(r.topKg, profile.unit) : '–',
-        r.volumeKg > 0 ? kgText(r.volumeKg, profile.unit) : '–', isNum(r.range) ? `${JOINT[r.joint]} ${Math.round(r.range)}°${r.rangePath === '3d' ? ' (3D)' : ''}` : '–',
-        isNum(r.out) ? `${w.out} ${r.out.toFixed(1)} · ${w.back} ${r.back.toFixed(1)} s` : '–']) tr.append(node('td', c));
-      body.append(tr);
-    }
-    table.append(body);
-    box.append(table);
-    const heaviest = Math.max(0, ...rows.map((r) => r.topKg)), mostReps = Math.max(0, ...rows.flatMap((r) => r.counts));
-    const best = Math.max(0, ...rows.map((r) => r.best1rm));
-    const rec = [];
-    if (heaviest > 0) rec.push(`heaviest ${kgText(heaviest, profile.unit)}`);
-    rec.push(`most reps in a set ${mostReps}`);
-    if (best > 0) rec.push(`best estimated max ${kgText(best, profile.unit)}`);
-    box.append(node('div', `Records: ${rec.join(' · ')} · ${rows.length} ${rows.length === 1 ? 'workout' : 'workouts'}`, 'workout-total'));
-    out.push(box);
+    cards.push(historyCard(ex, [...bySession.values()].map((g) => summarize(g))));
   }
-  out.push(node('p', 'Estimated max: Epley\'s formula from the best set of 1–12 reps, a guide only.', 'hint'));
+  if (!cards.length) {
+    const empty = node('section', null, 'hist-card hist-empty');
+    empty.append(node('h3', 'No history yet'), node('p', 'No named exercises yet. Name an exercise on the card after a set, or in the workout summary, and its progress shows here.', 'hint'));
+    return [empty, backupBox()];
+  }
+  out.push(...cards);
+  out.push(node('p', 'Estimated max: Epley\'s formula from the best set of 1–12 reps, a guide only. A 2D range is never compared with a 3D one (marked 3D).', 'hint'));
   out.push(backupBox());
   return out;
 }
@@ -287,7 +362,7 @@ function lastBackupText() {
 }
 
 function backupBox() {
-  const box = node('section', null, 'workout-exercise workout-backup');
+  const box = node('section', null, 'hist-card workout-backup');
   box.append(node('h3', 'Backup'));
   box.append(node('p', 'Your log is kept on this device only: clearing the browser\'s data deletes it. Save a backup file now and '
     + 'then (keep it in Google Drive, for example), to get the log back or move it to a new phone. Loading a backup adds what '

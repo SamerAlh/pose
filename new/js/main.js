@@ -107,6 +107,14 @@ function bindEls() {
     toggleHRBtn: byId('toggleHRBtn'),
   });
 
+  // the status line says nothing worth a line when it only says "Ready." (hidden by CSS; the text stays for code and tests)
+  const status = byId('statusMsg');
+  if (status) {
+    const quiet = () => { status.dataset.quiet = String(!status.textContent.trim() || status.textContent.trim() === 'Ready.'); };
+    new MutationObserver(quiet).observe(status, { childList: true, characterData: true, subtree: true });
+    quiet();
+  }
+
   byId('moreBtn')?.addEventListener('click', () => showMore(!document.body.classList.contains('more-open')));
   byId('detailsBtn')?.addEventListener('click', () => showDetails(!document.body.classList.contains('details-open')));
   byId('tabTrain')?.addEventListener('click', () => { showMore(false); window.scrollTo({ top: 0, behavior: 'smooth' }); });

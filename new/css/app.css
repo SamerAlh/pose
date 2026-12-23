@@ -136,6 +136,8 @@ body.running #setupMsg { order: -2; }
 body.running #statusMsg { order: -1; }
 
 #statusMsg { margin-top: 10px; font-size: 12px; }
+/* "Ready." alone is no news: no line (main.js marks it) */
+#statusMsg[data-quiet="true"], #setupMsg:empty { display: none; }
 
 /* ---- home ---- */
 .home {
@@ -412,8 +414,10 @@ body:not(.more-open) #installBtn.more { display: none; }
   cursor: pointer;
 }
 
-.coach-buttons .danger { flex: 0 0 130px; border: 1.5px solid var(--danger); background: transparent; color: var(--danger); }
+.coach-buttons .danger { flex: 0 0 150px; height: 56px; border: 0; background: var(--danger); color: var(--bg); font-size: 18px; font-weight: 700; }
+.coach-buttons .danger:active { filter: brightness(.9); }
 .coach-buttons button:disabled { opacity: .4; cursor: default; }
+.coach-buttons button { min-height: 52px; }
 
 /* ---- details ---- */
 .details { display: flex; flex-direction: column; align-items: center; gap: 16px; width: 100%; margin-top: 16px; }
@@ -507,6 +511,72 @@ body:not(.more-open) .tabbar button[aria-current="page"],
 .workout-exercise, .stat-box, .chart-container { border-color: var(--line); background: var(--surface); box-shadow: none; }
 .workout-exercise h3, .workout-record { color: var(--accent); }
 
+/* ---- the workout screen's header: who, unit, the two views, close ---- */
+.workout-content { max-width: 560px; }
+.workout-header { display: block; }
+.workout-header h2 { margin: 4px 0 12px; font-size: 28px; line-height: 34px; font-weight: 600; }
+.workout-actions-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 8px;
+  width: 100%;
+}
+.workout-actions-bar select, .workout-actions-bar button {
+  min-height: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 500;
+}
+#workoutTabNow { grid-area: 1 / 1; }
+#workoutTabHistory { grid-area: 1 / 2; }
+#workoutClose { grid-area: 1 / 3; background: transparent; color: var(--muted); font-weight: 500; }
+#workoutProfile { grid-area: 2 / 1 / 3 / 3; }
+#workoutUnit { grid-area: 2 / 3; min-width: 64px; }
+.workout-actions-bar button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent); color: var(--bg); font-weight: 600; }
+.workout-actions-bar select option { background: var(--surface); }
+
+/* ---- history: a card per exercise (js/workoutView.js) ---- */
+.hist-card { margin: 0 0 12px; padding: 16px; border-radius: 16px; background: var(--surface); }
+.hist-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.hist-head h3 { margin: 0; font-size: 18px; line-height: 24px; font-weight: 600; color: var(--text); }
+.hist-now { font-family: var(--display); font-size: 15px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.hist-chart-box { margin-top: 10px; padding: 8px 8px 6px; border-radius: 12px; background: var(--surface-2); }
+.hist-chart { display: block; width: 100%; height: auto; }
+.hist-axis { stroke: var(--line); stroke-width: 1; }
+.hist-line { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.hist-line.reps { stroke: var(--accent); }
+.hist-line.kg { stroke: var(--accent-2); }
+.hist-dot.reps { fill: var(--accent); }
+.hist-dot.kg { fill: var(--accent-2); }
+.hist-record { fill: none; stroke: var(--text); stroke-width: 1.5; }
+.hist-label { fill: var(--muted); font-size: 10px; }
+.hist-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 4px 4px 0; font-size: 12px; line-height: 16px; color: var(--muted); }
+.hist-key::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: currentColor; }
+.hist-key.reps::before { background: var(--accent); }
+.hist-key.kg::before { background: var(--accent-2); }
+.hist-key.rec::before { background: none; border: 1.5px solid var(--text); width: 10px; height: 10px; box-sizing: border-box; }
+.hist-list { margin: 10px 0 0; padding: 0; list-style: none; }
+.hist-row { padding: 10px 0; border-top: 1px solid var(--line); }
+.hist-row:first-child { border-top: 0; }
+.hist-row-top, .hist-row-mid { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.hist-date { font-size: 13px; line-height: 18px; color: var(--muted); }
+.hist-kg { font-size: 13px; line-height: 18px; color: var(--text); }
+.hist-sets { font-family: var(--display); font-size: 20px; line-height: 28px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.hist-badge { padding: 2px 8px; border-radius: 10px; background: var(--accent); color: var(--bg); font-size: 12px; line-height: 16px; font-weight: 700; white-space: nowrap; }
+.hist-more { margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--muted); }
+.hist-records { margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 13px; line-height: 18px; color: var(--text); }
+.hist-card h3 { margin: 0 0 6px; font-size: 18px; line-height: 24px; }
+.hist-head h3 { margin: 0; }
+.hist-card .hint { margin: 6px 0 0; font-size: 13px; line-height: 19px; color: var(--muted); }
+.hist-card .workout-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 12px; }
+.hist-card .workout-actions button { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); color: var(--text); font-size: 15px; font-weight: 500; cursor: pointer; }
+.hist-card .workout-backup-save { border-color: var(--accent); }
+#workoutBody > .hint { margin: 10px 4px; color: var(--muted); font-size: 13px; line-height: 19px; }
+
 /* ---- narrow screens ---- */
 @media (max-width: 900px) {
   .viewer { flex-direction: column; align-items: stretch; gap: 12px; }
@@ -519,16 +589,46 @@ body:not(.more-open) .tabbar button[aria-current="page"],
   .topbar { padding: 8px 16px 0; }
   body.running .topbar { display: none; }
   .viewer { margin-top: 8px; }
-  /* the count stays on the screen with the video: a tall (portrait) picture is shown smaller */
-  .stage { display: flex; justify-content: center; }
-  .stage #canvas { width: auto; max-width: 100%; max-height: 46dvh; }
-  .coach { gap: 12px; padding: 16px; }
-  /* a count readable from where you train */
-  .coach-main { gap: 16px; min-height: 136px; }
-  .ring { width: 136px; height: 136px; }
-  .coach .rep-count { font-size: 68px; line-height: 64px; }
-  .coach-line { font-size: 24px; line-height: 28px; }
-  .coach-buttons button { height: 48px; }
+  /* the training screen, readable from 3 m: the camera takes the height of the screen, the count (a ring about half
+     the width) is drawn over the bottom of it, with what the coach says beside it; pace, range and tempo are a slim row,
+     then Details and a large Stop. The panel is laid out by .viewer (relative): coach-main is placed over the stage. */
+  body.running {
+    --stageH: clamp(300px, calc(100dvh - 250px - env(safe-area-inset-bottom, 0px)), 760px);
+    --ring: min(46vw, 200px);
+  }
+  body.running .viewer { position: relative; margin-top: 8px; gap: 10px; }
+  body.running .stage { display: block; height: var(--stageH); }
+  body.running .stage #canvas { display: block; width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
+  body.running .coach { gap: 10px; padding: 0; background: transparent; }
+  body.running .coach-main {
+    position: absolute;
+    left: 8px;
+    right: 8px;
+    top: calc(var(--stageH) - var(--ring) - 28px);
+    z-index: 2;
+    min-height: 0;
+    gap: 12px;
+    padding: 10px 14px 10px 10px;
+    border-radius: 22px;
+    background: rgba(10, 15, 26, .74);
+  }
+  body.running .ring { width: var(--ring); height: var(--ring); }
+  body.running .coach .rep-count { font-size: calc(var(--ring) * .52); line-height: 1; letter-spacing: -.02em; }
+  body.running .coach .rep-count[data-len="2"] { font-size: calc(var(--ring) * .44); }
+  body.running .coach .rep-count[data-len="3"] { font-size: calc(var(--ring) * .32); }
+  .ring-of { font-size: 14px; line-height: 18px; }
+  body.running .ring-in { padding-bottom: 6px; }
+  body.running .coach-line { font-size: 30px; line-height: 34px; }
+  body.running .coach-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; font-size: 15px; line-height: 20px; }
+  /* pace, range, tempo: smaller, a row */
+  body.running .coach-stats { gap: 6px; }
+  body.running .stat { min-height: 0; gap: 0; padding: 6px 10px 11px; border-radius: 10px; }
+  body.running .stat-k { font-size: 11px; line-height: 14px; }
+  body.running .stat-v { font-size: 15px; line-height: 20px; }
+  body.running .stat-d { font-size: 10.5px; line-height: 13px; }
+  body.running .pace-bar { bottom: 4px; }
+  body.running .rep-detail { padding: 0 4px; }
+  .coach-buttons button { height: 56px; }
   /* the set card: a sheet over the bottom of the screen */
   .set-card {
     position: fixed;

@@ -416,7 +416,9 @@ export function renderRepCounter() {
     shownKey = key;
     el.exercise.textContent = exercise;
     el.label.textContent = label || 'Ready';
-    el.count.textContent = String(count);
+    // only when it changes: a screen reader announces the count (aria-live) once per rep, not at every redraw
+    if (el.count.textContent !== String(count)) el.count.textContent = String(count);
+    el.count.dataset.len = String(String(count).length);
     el.of.textContent = goal ? `of ${goal}` : count === 1 ? 'rep' : 'reps';
     el.arc.style.strokeDasharray = `${RING * Math.min(1, goal ? count / goal : 0)} ${RING}`;
     el.box.classList.toggle('reached', goal > 0 && count >= goal);
